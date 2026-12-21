@@ -1,12 +1,14 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Sidebar from "./components/Sidebar.jsx";
 import EngineConfig from "./components/EngineConfig.jsx";
 import ChatPanel from "./components/ChatPanel.jsx";
-import { api, BASE_URL } from "./api.js";
+import { api } from "./api.js";
 import "./App.css";
 
 export default function App() {
     const [config, setConfig] = useState(null);
+    const [connection, setConnection] = useState("connecting");
+    const checkingConnection = useRef(false);
     const [provider, setProvider] = useState("groq");
     const [modelName, setModelName] = useState("");
     const [useAgent, setUseAgent] = useState(false);
@@ -82,20 +84,29 @@ export default function App() {
         localStorage.setItem("theme", theme);
     }, [theme]);
 
-    useEffect(() => {
-        api
-            .getConfig()
-            .then((cfg) => {
-                setConfig(cfg);
-                const enabled = cfg.enabled_providers || ["groq", "huggingface"];
-                if (enabled.length) setProvider(enabled[0]);
-                else setError("No inference provider is configured on the server.");
-                if (cfg.google_client_id) {
-                    setGoogleClientId(cfg.google_client_id);
-                }
-            })
-            .catch((e) => setError(`Couldn't reach the backend: ${e.message}`));
+    const checkConnection = useCallback(async () => {
+        if (checkingConnection.current) return false;
+        checkingConnection.current = true;
+        setConnection("connecting");
+        try {
+            const cfg = await api.getConfig();
+            const enabled = cfg.enabled_providers ?? ["groq", "huggingface"];
+            setConfig(cfg);
+            if (enabled.length) setProvider(current => enabled.includes(current) ? current : enabled[0]);
+            setGoogleClientId(cfg.google_client_id || "");
+            setConnection(enabled.length ? "ready" : "unconfigured");
+            return true;
+        } catch {
+            setConnection("unavailable");
+            return false;
+        } finally {
+            checkingConnection.current = false;
+        }
     }, []);
+
+    useEffect(() => {
+        checkConnection();
+    }, [checkConnection]);
 
     useEffect(() => {
         if (!user && googleClientId) {
@@ -163,7 +174,8 @@ export default function App() {
         if (!config) return;
         const options = provider == "groq" ? config.groq_models : config.hf_models;
         const enabled = config.enabled_providers || ["groq", "huggingface"];
-        setModelName(enabled.includes(provider) ? Object.values(options)[0] || "" : "");
+        const models = enabled.includes(provider) ? Object.values(options) : [];
+        setModelName(current => models.includes(current) ? current : models[0] || "");
     }, [provider, config]);
 
     async function handleLoad() {
@@ -354,20 +366,9 @@ export default function App() {
     async function handlePingServer() {
         setPingStatus("Checking...");
         const startTime = Date.now();
-        try {
-            const response = await fetch(`${BASE_URL}/api/health`);
-            if (response.ok) {
-                const latency = Date.now() - startTime;
-                setPingStatus(`Online (${latency}ms)`);
-                setTimeout(() => setPingStatus("Idle"), 3000);
-            } else {
-                setPingStatus("Offline");
-                setTimeout(() => setPingStatus("Idle"), 3000);
-            }
-        } catch {
-            setPingStatus("Offline");
-            setTimeout(() => setPingStatus("Idle"), 3000);
-        }
+        const online = await checkConnection();
+        setPingStatus(online ? `Online (${Date.now() - startTime}ms)` : "Offline");
+        setTimeout(() => setPingStatus("Idle"), 3000);
     }
 
     // Component Definition for left-column items
@@ -384,7 +385,7 @@ export default function App() {
                         setVideoUrl={setVideoUrl}
                         onLoad={handleLoad}
                         loading={loading}
-                        canLoad={Boolean(modelName) && !sending}
+                        canLoad={connection === "ready" && Boolean(modelName) && !sending}
                         captionFile={captionFile}
                         setCaptionFile={setCaptionFile}
                         session={session}
@@ -393,6 +394,8 @@ export default function App() {
                     />
                     <EngineConfig
                         config={config}
+                        connection={connection}
+                        onRetry={checkConnection}
                         provider={provider}
                         setProvider={setProvider}
                         modelName={modelName}
@@ -717,7 +720,12 @@ export default function App() {
 
                 <div className="workspace-status">
                     <span className="status-live"><i></i> Studio Session <b>#RAG-8842-LC</b></span>
-                    <span className="status-indexed">● Indexed · {session ? `${session.num_chunks} Chunks Synchronized` : "Awaiting Source"}</span>
+                    <span className="status-indexed" role="status">
+                        {connection === "connecting" ? "Connecting to API…"
+                            : connection === "unavailable" ? "API unavailable"
+                            : connection === "unconfigured" ? "Inference setup required"
+                            : session ? `${session.num_chunks} chunks indexed` : "Ready for a video"}
+                    </span>
                 </div>
 
                 {/* Content Area */}

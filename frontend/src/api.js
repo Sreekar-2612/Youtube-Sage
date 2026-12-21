@@ -1,4 +1,4 @@
-export const BASE_URL = (import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:8000" : "https://youtube-sage-backend.onrender.com")).replace(/\/+$/, "");
+const BASE_URL = (import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:8000" : "")).replace(/\/+$/, "");
 
 // Default timeout: 120s for video loading (Render cold start + transcript + vectorstore), 60s for chat
 const DEFAULT_TIMEOUT = 120_000;
@@ -36,7 +36,13 @@ async function handle(res) {
 }
 
 export const api = {
-    getConfig: () => fetchWithTimeout(`${BASE_URL}/api/config`).then(handle),
+    getConfig: async () => {
+        const config = await fetchWithTimeout(`${BASE_URL}/api/config`, { cache: "no-store" }, 15_000).then(handle);
+        if (!config?.groq_models || !config?.hf_models) {
+            throw new Error("The server returned an invalid model catalog.");
+        }
+        return config;
+    },
 
     loadVideo: (video_url, provider, model_name, captions) =>
         fetchWithTimeout(`${BASE_URL}/api/session/load`, {

@@ -104,13 +104,7 @@ body { background: #f7f6f1; }
     font-size: 10px !important;
 }
 .source-url-row { position: relative; }
-.source-url-row input { padding-right: 76px !important; }
 .source-url-label { position: absolute; right: 8px; top: -16px; color: var(--teal); font: 8px var(--mono); }
-.workspace-content > .col-span-12.lg\:col-span-4 > section:first-child > div > button {
-    width: auto; min-width: 58px; margin: -48px 0 0 auto; position: relative; display: block;
-    padding: 6px 9px !important; background: #0d171a !important; border-color: #0d171a !important;
-    color: #fff !important; z-index: 1;
-}
 .source-details { padding-top: 8px; font-family: var(--mono); }
 .source-detail-kicker { font-size: 8px; color: var(--teal); margin-bottom: 4px; }
 .source-details h3 { margin: 0; color: #101718; font: 700 11px/1.35 var(--display); }

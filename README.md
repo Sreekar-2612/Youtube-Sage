@@ -85,7 +85,7 @@ Keep provider keys in backend environment variables. Values prefixed with `VITE_
 ## Deploy
 
 1. **Render API.** Import `render.yaml` as a Blueprint for a new service, or configure an existing Docker service with root directory `backend`, Dockerfile path `./Dockerfile`, and health check `/api/health`. Set the inference key and the frontend origin in Render. Run one instance and one Uvicorn worker because sessions live in process memory.
-2. **Vercel frontend.** Import the same GitHub repository, select Vite, and set the root directory to `frontend`. Set `VITE_API_URL` to the Render service URL and deploy. Add any alternate frontend origin to `CORS_ORIGINS` before using it.
+2. **Vercel frontend.** Import the same GitHub repository, select Vite, and set the root directory to `frontend`. The supplied `vercel.json` proxies `/api/*` to the production Render service. For a different service, update that destination or set `VITE_API_URL` and allow the frontend origin in `CORS_ORIGINS`.
 3. **Smoke check.** Confirm `/api/health` returns `{"status":"ok"}`, then inspect a captioned video, stream a question, and click a citation. Try a caption upload and an Agent Mode request if the chosen model supports tools.
 
 See the [Render Blueprint reference](https://render.com/docs/blueprint-spec) and [Vercel Git integration](https://vercel.com/docs/git) for hosting settings.
