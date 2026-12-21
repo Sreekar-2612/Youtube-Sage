@@ -13,7 +13,7 @@ from langchain_core.documents import Document
 
 def test_groq_models():
     print("[TEST 1] Verifying GROQ_MODEL_OPTIONS...")
-    valid_expected = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "deepseek-r1-distill-llama-70b", "gemma2-9b-it", "mixtral-8x7b-32768"]
+    valid_expected = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
     configured_ids = list(GROQ_MODEL_OPTIONS.values())
     for exp in valid_expected:
         assert exp in configured_ids, f"Expected model {exp} missing from GROQ_MODEL_OPTIONS"
@@ -24,7 +24,7 @@ def test_embeddings():
     emb = get_embeddings()
     emb_type = type(emb).__name__
     print(f"  -> Embeddings instance: {emb_type}")
-    assert "HuggingFace" in emb_type or "SentenceTransformer" in emb_type, f"Expected real embeddings, got {emb_type}"
+    assert emb_type in {"LightweightEmbeddings", "SentenceTransformerEmbeddings"}
     vector = emb.embed_query("Hello world test query")
     assert len(vector) == 384, f"Expected 384 dimensions for all-MiniLM-L6-v2, got {len(vector)}"
     print(f"  -> PASS: Embeddings produced valid 384-dim dense vector.")

@@ -32,7 +32,7 @@ structured_parser = PydanticOutputParser(
 )
 
 # format the returned docs
-# we need single string 
+# we need single string
 def format_docs(docs: List[Document]) ->str:
     return "\n\n".join(f"[Segment {i+1}]\n{d.page_content}" for i , d in enumerate(docs))
 
@@ -53,7 +53,7 @@ def build_condense_chain(llm):
             ("human", "{question}"),
         ]
     )
-    
+
     has_history = lambda x: len(x.get("chat_history", [])) > 0
 
     condense_chain = RunnableBranch(
@@ -86,6 +86,14 @@ ANSWER_PROMPT = ChatPromptTemplate.from_messages(
         ("human","{question}"),
     ]
 ).partial(format_instructions=CUSTOM_FORMAT_INSTRUCTIONS)
+
+GENERAL_PROMPT = ChatPromptTemplate.from_messages([
+    ("system", "You are YouTube Sage in general chat mode. Answer clearly in Markdown. "
+               "No video transcript is attached. Do not invent video citations."),
+    MessagesPlaceholder("chat_history"),
+    ("human", "{question}"),
+])
+
 
 def build_rag_chain(llm, retriever):
     condense_chain = build_condense_chain(llm)
@@ -124,13 +132,20 @@ def get_session_history(session_id : str) -> ChatMessageHistory:
     return _session_store[session_id]
 
 def build_conversational_chain(llm, retriever):
-    rag_chain = build_rag_chain(llm, retriever)
-    return RunnableWithMessageHistory(
-        rag_chain,
+    if retriever is None:
+        chain = GENERAL_PROMPT | llm | StrOutputParser() | RunnableLambda(
+            lambda answer: VideoAnswer(answer=answer, confidence="low")
+        )
+    else:
+        chain = build_rag_chain(llm, retriever)
+    history_chain = RunnableWithMessageHistory(
+        chain | RunnableLambda(lambda result: {"answer": result.answer, "result": result}),
         get_session_history,
         input_messages_key="question",
         history_messages_key="chat_history",
+        output_messages_key="answer",
     )
+    return history_chain | itemgetter("result")
 
 
 STREAMING_ANSWER_PROMPT = ChatPromptTemplate.from_messages(
@@ -140,7 +155,7 @@ STREAMING_ANSWER_PROMPT = ChatPromptTemplate.from_messages(
             "You are YT-Sage, an elite video intelligence co-pilot. Answer the user's question "
             "directly using the transcript context provided below.\n\n"
             "CRITICAL INSTRUCTIONS:\n"
-            "1. Whenever explaining any topic or answering, cite the exact video timestamp in format [MM:SS] (e.g. [02:15]).\n"
+            "1. Cite timestamps from the supplied transcript in format [MM:SS] (e.g. [02:15]). If no timestamps are present, omit citations.\n"
             "2. Structure your response cleanly using Markdown with bullet points and bold highlights.\n"
             "3. If the transcript context does not contain the answer, say honestly that it is not covered in this video.\n\n"
             "Transcript Context:\n{context}"
@@ -152,6 +167,13 @@ STREAMING_ANSWER_PROMPT = ChatPromptTemplate.from_messages(
 
 
 def build_streaming_chain(llm, retriever):
+    if retriever is None:
+        return RunnableWithMessageHistory(
+            GENERAL_PROMPT | llm | StrOutputParser(),
+            get_session_history,
+            input_messages_key="question",
+            history_messages_key="chat_history",
+        )
     condense_chain = build_condense_chain(llm)
     chain = (
         RunnableParallel(
@@ -182,4 +204,3 @@ def build_streaming_chain(llm, retriever):
 
 def clear_session_history(session_id: str):
     _session_store.pop(session_id, None)
-    

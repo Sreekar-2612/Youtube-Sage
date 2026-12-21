@@ -1,3 +1,7 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
 :root {
     --surface: #f7f6f1;
     --surface-low: #f0f0eb;

@@ -1,6 +1,7 @@
 # API keys & environment files
 .env
 .env.*
+!.env.example
 
 # Node / JS dependencies
 node_modules/
@@ -14,6 +15,8 @@ __pycache__/
 *.pyo
 *.pyd
 .venv/
+.venv-*/
+.vercel/
 venv/
 env/
 ENV/

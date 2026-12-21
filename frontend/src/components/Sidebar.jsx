@@ -5,28 +5,21 @@ export default function Sidebar({
   setVideoUrl,
   onLoad,
   loading,
+  canLoad,
+  captionFile,
+  setCaptionFile,
   session,
   onClearMemory,
-  seekSeconds = 0,
+  seek,
 }) {
   const [showPlayer, setShowPlayer] = React.useState(true);
 
   React.useEffect(() => {
-    if (seekSeconds > 0) {
-      setShowPlayer(true);
-      const iframe = document.getElementById("yt-player-iframe");
-      if (iframe && iframe.contentWindow) {
-        iframe.contentWindow.postMessage(
-          JSON.stringify({ event: "command", func: "seekTo", args: [seekSeconds, true] }),
-          "*"
-        );
-        iframe.contentWindow.postMessage(
-          JSON.stringify({ event: "command", func: "playVideo", args: [] }),
-          "*"
-        );
-      }
-    }
-  }, [seekSeconds]);
+    if (seek) setShowPlayer(true);
+  }, [seek]);
+
+  const playerUrl = session && "https://www.youtube-nocookie.com/embed/" + session.video_id
+    + (seek ? "?start=" + Math.floor(seek.seconds) + "&autoplay=1" : "");
 
   return (
     <section className="bg-white tech-border p-6 rounded shadow-sm">
@@ -43,11 +36,12 @@ export default function Sidebar({
       {/* Input & Action */}
       <div className="space-y-4">
         <div>
-          <label className="block font-label-technical text-label-technical mb-2 text-on-surface-variant text-xs uppercase font-semibold">
-            Source Stream
+          <label htmlFor="video-url" className="block font-label-technical text-label-technical mb-2 text-on-surface-variant text-xs uppercase font-semibold">
+            YouTube link
           </label>
           <div className="source-url-row">
             <input
+              id="video-url"
               className="w-full bg-surface-container-low border border-outline px-4 py-3 font-label-technical text-xs text-primary focus:border-primary focus:ring-0 outline-none rounded"
               type="text"
               placeholder="PASTE YOUTUBE LINK..."
@@ -58,23 +52,37 @@ export default function Sidebar({
           </div>
         </div>
 
+        <details className="text-xs text-on-surface-variant">
+          <summary className="cursor-pointer">Attach captions (optional)</summary>
+          <input
+            className="mt-2 block w-full"
+            aria-label="Caption file"
+            type="file"
+            accept=".vtt,.srt,.txt"
+            disabled={loading}
+            onChange={(event) => setCaptionFile(event.target.files[0] || null)}
+          />
+          <p className="mt-1">{captionFile?.name || "VTT, SRT, or TXT up to 500 KB."}</p>
+        </details>
+
         <button
           className="w-full bg-primary text-on-primary font-button-text text-xs uppercase py-3 rounded border-2 border-primary hover:opacity-95 transition-all font-bold disabled:opacity-30 disabled:cursor-not-allowed"
           onClick={onLoad}
-          disabled={loading || !videoUrl}
+          disabled={loading || !canLoad || !videoUrl.trim()}
         >
           {loading ? "Indexing Transcript…" : "Inspect ↗"}
         </button>
 
         {/* Session Card Info */}
-        {session && (
+        {session && session.video_id !== "temp-chat" && (
           <div className="space-y-4 pt-2">
             <div className="aspect-video bg-black relative overflow-hidden rounded tech-border group">
               {session.video_id && session.video_id !== "temp-chat" && showPlayer ? (
                 <iframe
                   id="yt-player-iframe"
                   className="w-full h-full border-0"
-                  src={`https://www.youtube-nocookie.com/embed/${session.video_id}?enablejsapi=1&autoplay=0${seekSeconds ? `&start=${seekSeconds}` : ''}`}
+                  src={playerUrl}
+                  key={seek?.id || session.video_id}
                   title={session.title || "YouTube Player"}
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                   allowFullScreen

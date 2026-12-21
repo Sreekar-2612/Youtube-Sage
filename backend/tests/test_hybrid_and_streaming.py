@@ -8,7 +8,12 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from langchain_core.documents import Document
 from src.vectorstore import build_vectorstore, get_retriever, BM25KeywordRetriever, HybridRetriever
+from src.config import DEFAULT_GROQ_MODEL
 from src.llm_setup import get_llm
+import src.llm_setup as llm_setup
+
+# These tests construct clients without making inference requests.
+llm_setup.GROQ_API_KEY = llm_setup.GROQ_API_KEY or 'local-test-key'
 from src.chains import build_streaming_chain
 
 def test_bm25_keyword_retriever():
@@ -47,7 +52,7 @@ def test_streaming_chain_construction():
     docs = [Document(page_content="[00:00] Overview of LangChain LCEL architecture.", metadata={"start_seconds": 0.0})]
     vectorstore = build_vectorstore(docs)
     retriever = get_retriever(vectorstore, docs)
-    llm = get_llm("groq", "llama-3.1-8b-instant")
+    llm = get_llm("groq", DEFAULT_GROQ_MODEL)
     chain = build_streaming_chain(llm, retriever)
     assert chain is not None, "Streaming chain should be created successfully"
     print("  -> PASS: Streaming chain initialized with LCEL RunnableWithMessageHistory.")

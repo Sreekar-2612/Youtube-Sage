@@ -7,12 +7,26 @@ from typing import List
 
 from langchain_core.embeddings import Embeddings
 from langchain_core.documents import Document
-from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.vectorstores import FAISS
 
 from src.config import EMBEDDING_MODEL, TOP_K
 
 _embeddings = None
+
+
+class SentenceTransformerEmbeddings(Embeddings):
+    """Use MiniLM when the optional sentence-transformers package is installed."""
+
+    def __init__(self):
+        from sentence_transformers import SentenceTransformer
+
+        self.model = SentenceTransformer(EMBEDDING_MODEL, device="cpu")
+
+    def embed_documents(self, texts: List[str]) -> List[List[float]]:
+        return self.model.encode(texts, normalize_embeddings=True).tolist()
+
+    def embed_query(self, text: str) -> List[float]:
+        return self.embed_documents([text])[0]
 
 
 class LightweightEmbeddings(Embeddings):
@@ -22,7 +36,7 @@ class LightweightEmbeddings(Embeddings):
 
     def _embed(self, text: str) -> List[float]:
         vector = [0.0] * self.dimensions
-        tokens = re.findall(r"[a-z0-9]+", text.lower())
+        tokens = re.findall(r"\w+", text.casefold())
         for token in tokens:
             index = int.from_bytes(hashlib.sha256(token.encode()).digest()[:4], "big") % self.dimensions
             vector[index] += 1.0
@@ -44,11 +58,7 @@ def get_embeddings():
         if not force_lightweight:
             try:
                 # Load real sentence-transformers embeddings (384-dimensional dense semantic vectors)
-                _embeddings = HuggingFaceEmbeddings(
-                    model_name=EMBEDDING_MODEL,
-                    model_kwargs={"device": "cpu"},
-                    encode_kwargs={"normalize_embeddings": True}
-                )
+                _embeddings = SentenceTransformerEmbeddings()
             except Exception as e:
                 import logging
                 logging.getLogger(__name__).warning(f"Failed to load {EMBEDDING_MODEL}, falling back to lightweight: {e}")

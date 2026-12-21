@@ -1,4 +1,4 @@
-export const BASE_URL = (import.meta.env.VITE_API_URL || "https://youtube-sage-backend.onrender.com").replace(/\/+$/, "");
+export const BASE_URL = (import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:8000" : "https://youtube-sage-backend.onrender.com")).replace(/\/+$/, "");
 
 // Default timeout: 120s for video loading (Render cold start + transcript + vectorstore), 60s for chat
 const DEFAULT_TIMEOUT = 120_000;
@@ -25,7 +25,12 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_TIMEOUT) 
 async function handle(res) {
     if(!res.ok) {
         const body = await res.json().catch(()=>({}));
-        throw new Error(body.detail || `Request failed: ${res.status}`);
+        const detail = Array.isArray(body.detail)
+            ? body.detail.map(item => item.msg).join(". ")
+            : body.detail;
+        const error = new Error(detail || "Request failed (" + res.status + ").");
+        error.status = res.status;
+        throw error;
     }
     return res.json();
 }
@@ -33,14 +38,14 @@ async function handle(res) {
 export const api = {
     getConfig: () => fetchWithTimeout(`${BASE_URL}/api/config`).then(handle),
 
-    loadVideo: (video_url,provider,model_name) =>
+    loadVideo: (video_url, provider, model_name, captions) =>
         fetchWithTimeout(`${BASE_URL}/api/session/load`, {
             method : "POST",
             headers : {"Content-Type": "application/json" },
-            body : JSON.stringify({video_url,provider,model_name }),
+            body : JSON.stringify({ video_url, provider, model_name, captions }),
         }).then(handle),
 
-    chat:(session_id,question,use_agent) => 
+    chat:(session_id,question,use_agent) =>
         fetchWithTimeout(`${BASE_URL}/api/chat`, {
             method : "POST",
             headers : {"Content-Type":"application/json"},
@@ -61,61 +66,60 @@ export const api = {
             body: JSON.stringify({ id_token }),
         }).then(handle),
 
-    chatStream: async (session_id, question, use_agent, onToken, onDone, onError) => {
+    chatStream: async (session_id, question, onText) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), CHAT_TIMEOUT);
+        let reader;
         try {
-            const response = await fetch(`${BASE_URL}/api/chat/stream`, {
+            const response = await fetch(BASE_URL + "/api/chat/stream", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ session_id, question, use_agent }),
+                body: JSON.stringify({ session_id, question }),
+                signal: controller.signal,
             });
+            if (!response.ok) await handle(response);
 
-            if (!response.ok) {
-                const errBody = await response.json().catch(() => ({}));
-                throw new Error(errBody.detail || `Stream request failed: ${response.status}`);
-            }
-
-            const reader = response.body.getReader();
+            reader = response.body.getReader();
             const decoder = new TextDecoder();
-            let accumulated = "";
+            let text = "";
             let buffer = "";
 
             while (true) {
                 const { value, done } = await reader.read();
                 if (done) break;
-
                 buffer += decoder.decode(value, { stream: true });
-                const lines = buffer.split("\n\n");
-                buffer = lines.pop();
+                const events = buffer.split(/\\r?\\n\\r?\\n/);
+                buffer = events.pop();
 
-                for (const line of lines) {
-                    const trimmed = line.trim();
-                    if (!trimmed || !trimmed.startsWith("data:")) continue;
-                    const dataStr = trimmed.slice(5).trim();
-                    if (dataStr === "[DONE]") {
-                        if (onDone) onDone(accumulated);
-                        return accumulated;
+                for (const event of events) {
+                    if (!event.startsWith("data:")) continue;
+                    const payload = event.slice(5).trim();
+                    if (payload === "[DONE]") {
+                        if (!text.trim()) throw new Error("The provider returned an empty answer.");
+                        return text;
                     }
 
-                    try {
-                        const parsed = JSON.parse(dataStr);
-                        if (parsed.error) {
-                            throw new Error(parsed.error);
-                        }
-                        if (parsed.token) {
-                            accumulated += parsed.token;
-                            if (onToken) onToken(parsed.token, accumulated);
-                        }
-                    } catch (e) {
-                        console.warn("SSE chunk parse warning:", e);
+                    const message = JSON.parse(payload);
+                    if (message.error) {
+                        const error = new Error(message.error);
+                        error.status = message.status;
+                        throw error;
+                    }
+                    if (message.token) {
+                        text += message.token;
+                        onText(text);
                     }
                 }
             }
-
-            if (onDone) onDone(accumulated);
-            return accumulated;
-        } catch (err) {
-            if (onError) await onError(err);
-            else throw err;
+            throw new Error("The connection closed before the answer finished. Try again.");
+        } catch (error) {
+            if (error.name === "AbortError") {
+                throw new Error("The answer timed out. Try again.");
+            }
+            throw error;
+        } finally {
+            clearTimeout(timer);
+            if (reader) await reader.cancel().catch(() => {});
         }
     },
-};
+};

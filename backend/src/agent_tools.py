@@ -57,7 +57,8 @@ def build_agent(llm, retriever):
              "- generate_video_chapters: Create structured chapter timestamps.\n"
              "- generate_study_quiz: Build a multiple-choice quiz with answer keys.\n"
              "- extract_code_or_tools: Extract code, libraries, and tools.\n\n"
-             "Always cite exact timestamps in format [MM:SS] (e.g. [03:15]) when answering."),
+             "Cite timestamps from the supplied transcript in format [MM:SS] (e.g. [03:15]). "
+             "If no timestamps are present, omit citations."),
             MessagesPlaceholder("chat_history"),
             ("human", "{question}"),
             MessagesPlaceholder("agent_scratchpad"),
@@ -65,4 +66,4 @@ def build_agent(llm, retriever):
     )
 
     agent = create_tool_calling_agent(llm, tools, prompt)
-    return AgentExecutor(agent=agent, tools=tools, verbose=False, handle_parsing_errors=True)
+    return AgentExecutor(agent=agent, tools=tools, verbose=False, handle_parsing_errors=True, max_iterations=4)

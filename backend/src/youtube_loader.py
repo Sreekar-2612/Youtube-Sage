@@ -1,15 +1,7 @@
-"""
-Document Loaders concept.
-
-LangChain's core idea: any data source becomes a list of `Document` objects
-(page_content + metadata) so downstream code never cares where the text
-came from. Here we write a small CUSTOM loader (subclassing BaseLoader)
-instead of relying purely on the built-in YoutubeLoader, so you can explain
-in an interview exactly how a loader is implemented internally.
-"""
+"""Load YouTube or user-supplied captions as transcript documents."""
 import re
 import urllib.request
-import json
+from html import unescape
 import logging
 from typing import List
 from urllib.parse import parse_qs, urlparse
@@ -45,179 +37,127 @@ def extract_video_id(url_or_id: str) -> str:
     raise ValueError("Could not extract a valid YouTube video ID from input.")
 
 
-class YouTubeTranscriptLoader(BaseLoader):
-    """Custom Document Loader for YouTube transcripts with cloud resilience fallbacks."""
+CAPTION_LIMIT = 500_000
 
-    def __init__(self, video_url: str, languages: List[str] = None):
+_CLOCK = r"\d{1,}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?"
+_CUE = re.compile(rf"^({_CLOCK})\s+-->\s+({_CLOCK})(?:\s.*)?$")
+_STAMP = re.compile(rf"^\[({_CLOCK})\]\s*(.+)$")
+
+
+def _seconds(clock: str) -> float:
+    total = 0.0
+    for field in clock.replace(",", ".").split(":"):
+        total = 60 * total + float(field)
+    return total
+
+
+def _caption_text(text: str) -> str:
+    return unescape(re.sub(r"<[^>]*>", "", text)).strip()
+
+
+def parse_captions(content: str) -> tuple[str, list[dict]]:
+    """Read WebVTT, SubRip, or timestamped plain text without losing cue offsets."""
+    content = content.lstrip("\ufeff").strip()
+    segments = []
+    lines = iter(content.splitlines())
+    for line in lines:
+        cue = _CUE.fullmatch(line.strip())
+        stamp = _STAMP.fullmatch(line.strip())
+        if cue:
+            start, end = map(_seconds, cue.groups())
+            cue_lines = []
+            for text in lines:
+                if not text.strip():
+                    break
+                cue_lines.append(text.strip())
+            text = _caption_text(" ".join(cue_lines))
+            if text:
+                segments.append({"text": text, "start": start, "duration": max(0, end - start)})
+        elif stamp:
+            start, text = stamp.groups()
+            text = _caption_text(text)
+            if text:
+                segments.append({"text": text, "start": _seconds(start), "duration": 0})
+
+    if segments:
+        segments.sort(key=lambda segment: segment["start"])
+        return " ".join(segment["text"] for segment in segments), segments
+
+    if not content or content.startswith("WEBVTT") or "-->" in content:
+        raise ValueError("No readable captions found. Choose a valid .vtt, .srt, or .txt file.")
+    return content, []
+
+
+class YouTubeTranscriptLoader(BaseLoader):
+    def __init__(self, video_url: str, languages: list[str] | None = None):
         self.video_id = extract_video_id(video_url)
         self.languages = languages or ["en"]
 
-    def _fetch_from_youtube_transcript_api(self) -> tuple[str, int]:
-        """Tier 1: Try youtube-transcript-api (supports both v0.x and v1.x)."""
-        try:
-            from youtube_transcript_api import YouTubeTranscriptApi
-        except ImportError:
-            raise RuntimeError("youtube-transcript-api is not installed.")
+    def _fetch_youtube(self) -> tuple[str, list[dict]]:
+        from requests import Session
+        from youtube_transcript_api import YouTubeTranscriptApi
+        from youtube_transcript_api._errors import NoTranscriptFound
 
-        api = YouTubeTranscriptApi()
+        class TranscriptSession(Session):
+            def request(self, method, url, **kwargs):
+                kwargs.setdefault("timeout", 8)
+                return super().request(method, url, **kwargs)
 
-        # Try specified languages first, then fall back to any available
-        try:
-            transcript = api.fetch(self.video_id, languages=self.languages)
-        except Exception:
-            # If specified language not found, try listing all available transcripts
+        with TranscriptSession() as client:
+            api = YouTubeTranscriptApi(http_client=client)
+            transcripts = api.list(self.video_id)
             try:
-                transcript_list = api.list(self.video_id)
-                # v1.x: iterate to find first available
-                first_transcript = next(iter(transcript_list))
-                transcript = first_transcript.fetch()
-            except Exception as inner_e:
-                raise RuntimeError(
-                    f"No transcript found for video {self.video_id}: {inner_e}"
-                )
+                selected = transcripts.find_transcript(self.languages)
+            except NoTranscriptFound:
+                selected = next(iter(transcripts))
+            transcript = selected.fetch()
+        segments = [
+            {"text": line.text.strip(), "start": line.start, "duration": line.duration}
+            for line in transcript
+            if line.text.strip()
+        ]
+        text = " ".join(segment["text"] for segment in segments)
+        if not text:
+            raise ValueError("YouTube returned an empty transcript.")
+        return text, segments
 
-        # v1.x returns FetchedTranscript which is iterable with .text, .start, .duration
-        # v0.x returns an object with .snippets or .to_raw_data()
-        full_text_parts = []
-        num_segments = 0
-
-        # Handle both API versions and preserve timestamp offsets
-        segments = []
-        if hasattr(transcript, 'to_raw_data'):
-            # v0.x API
-            raw = transcript.to_raw_data()
-            for chunk in raw:
-                text = chunk.get("text", "").strip()
-                if text:
-                    segments.append({
-                        "text": text,
-                        "start": float(chunk.get("start", 0.0)),
-                        "duration": float(chunk.get("duration", 0.0))
-                    })
-        else:
-            # v1.x API - FetchedTranscript is iterable
-            for snippet in transcript:
-                text = getattr(snippet, "text", str(snippet)).strip()
-                start = getattr(snippet, "start", 0.0)
-                duration = getattr(snippet, "duration", 0.0)
-                if text:
-                    segments.append({
-                        "text": text,
-                        "start": float(start),
-                        "duration": float(duration)
-                    })
-
+    def _fetch_fallback(self) -> tuple[str, list[dict]]:
+        url = f"https://youtube-transcript.ai/transcript/{self.video_id}.txt"
+        request = urllib.request.Request(url, headers={"Accept": "text/plain", "User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            if response.headers.get_content_type() != "text/plain":
+                raise ValueError("Unexpected transcript response format.")
+            content = response.read(CAPTION_LIMIT + 1)
+        if len(content) > CAPTION_LIMIT:
+            raise ValueError("Transcript exceeds the maximum supported size.")
+        text, segments = parse_captions(content.decode("utf-8-sig"))
         if not segments:
-            raise RuntimeError(f"Transcript for {self.video_id} was empty.")
+            raise ValueError("Fallback response did not contain caption cues.")
+        return text, segments
 
-        full_text = " ".join(s["text"] for s in segments)
-        return full_text, segments
-
-    def _fetch_from_fallback_service(self) -> tuple[str, int]:
-        """Tier 2: Fallback via cloud-resilient transcript services."""
-        errors = []
-
-        # Attempt 1: youtube-transcript.ai
-        try:
-            url = f"https://youtube-transcript.ai/transcript/{self.video_id}.txt"
-            req = urllib.request.Request(
-                url,
-                headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-                    "Accept-Language": "en-US,en;q=0.9",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                raw_text = resp.read().decode("utf-8")
-
-            lines = raw_text.splitlines()
-            cleaned = []
-            for line in lines:
-                l = line.strip()
-                if (
-                    not l
-                    or l.startswith("#")
-                    or l.startswith("Source video:")
-                    or l.startswith("Language:")
-                    or l.startswith("Other available")
-                    or l.startswith("To request")
-                    or l.startswith("Interactive version")
-                    or l.startswith("Powered by")
-                    or l.startswith("--- Generated by")
-                ):
-                    continue
-                # Remove timestamp prefixes like [00:15] or [00:15:30]
-                cleaned.append(re.sub(r"^\[\d+:\d+(?::\d+)?\]\s*", "", l))
-
-            # Deduplicate: youtube-transcript.ai returns overlapping subtitle segments
-            # where the same phrase appears 2-3 times consecutively (both within and across lines).
-            # Join all text, then remove repeating word sequences.
-            full_text = " ".join(cleaned)
-            words = full_text.split()
-            deduped_words = []
-            i = 0
-            while i < len(words):
-                found_dup = False
-                for chunk_size in range(1, min(20, (len(words) - i) // 2 + 1)):
-                    chunk = tuple(words[i:i + chunk_size])
-                    reps = 1
-                    j = i + chunk_size
-                    while j + chunk_size <= len(words) and tuple(words[j:j + chunk_size]) == chunk:
-                        reps += 1
-                        j += chunk_size
-                    if reps >= 2:
-                        deduped_words.extend(chunk)
-                        i = j
-                        found_dup = True
-                        break
-                if not found_dup:
-                    deduped_words.append(words[i])
-                    i += 1
-
-            if deduped_words:
-                deduped_text = " ".join(deduped_words)
-                return deduped_text, len(deduped_words)
-            else:
-                errors.append("youtube-transcript.ai returned empty content")
-        except Exception as e:
-            errors.append(f"youtube-transcript.ai: {e}")
-
-        raise RuntimeError(
-            f"All fallback transcript services failed for video {self.video_id}. "
-            f"Errors: {' | '.join(errors)}"
-        )
-
-    def load(self) -> List[Document]:
-        full_text = None
-        segments = []
-
-        # Tier 1: Try standard YouTubeTranscriptApi
-        try:
-            logger.info(f"Fetching transcript for video {self.video_id} via API...")
-            full_text, segments_data = self._fetch_from_youtube_transcript_api()
-            segments = segments_data if isinstance(segments_data, list) else []
-            logger.info(f"Successfully fetched transcript ({len(segments)} segments) via API")
-        except Exception as e:
-            logger.warning(f"Primary API failed for {self.video_id}: {e}")
-            # Tier 2: Fall back to cloud-resilient scraper service
+    def load(self, captions: str | None = None) -> List[Document]:
+        if captions is not None:
+            text, segments = parse_captions(captions)
+        else:
             try:
-                logger.info(f"Trying fallback service for video {self.video_id}...")
-                full_text, fallback_count = self._fetch_from_fallback_service()
-                logger.info(f"Successfully fetched transcript ({fallback_count} units) via fallback")
-            except Exception as fallback_err:
-                logger.error(f"All transcript sources failed for {self.video_id}")
-                raise RuntimeError(
-                    f"Could not retrieve transcript for video {self.video_id}. "
-                    f"Primary: {str(e)} | Fallback: {str(fallback_err)}"
-                )
-
-        doc = Document(
-            page_content=full_text,
+                text, segments = self._fetch_youtube()
+            except Exception as error:
+                logger.warning("YouTube caption request failed for %s: %s", self.video_id, type(error).__name__)
+                try:
+                    text, segments = self._fetch_fallback()
+                except Exception as fallback_error:
+                    logger.warning("Fallback captions unavailable for %s: %s", self.video_id, type(fallback_error).__name__)
+                    raise ValueError(
+                        "Captions could not be fetched for this video. Try another video or attach a .vtt, .srt, or .txt transcript."
+                    ) from fallback_error
+        if len(text) > CAPTION_LIMIT:
+            raise ValueError("Transcript exceeds the maximum supported size.")
+        return [Document(
+            page_content=text,
             metadata={
                 "source": f"https://www.youtube.com/watch?v={self.video_id}",
                 "video_id": self.video_id,
-                "num_transcript_segments": len(segments) if segments else 1,
+                "num_transcript_segments": len(segments),
                 "segments": segments,
             },
-        )
-        return [doc]
+        )]

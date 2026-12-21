@@ -14,7 +14,12 @@
     "react-markdown": "^10.1.0"
   },
   "devDependencies": {
+    "@tailwindcss/container-queries": "^0.1.1",
+    "@tailwindcss/forms": "^0.5.11",
     "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.7.1",
+    "postcss": "^8.5.35",
+    "tailwindcss": "3.4",
     "vite": "^6.0.7"
   }
 }

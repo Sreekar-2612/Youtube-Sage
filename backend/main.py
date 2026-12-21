@@ -15,12 +15,15 @@ import uuid
 import os
 import re
 import logging
+import json
+import urllib.request
+from threading import Lock
 from typing import Optional, List
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from dotenv import load_dotenv
 
@@ -34,12 +37,12 @@ logger = logging.getLogger(__name__)
 # Load env variables using absolute path relative to main.py
 current_dir = os.path.dirname(os.path.abspath(__file__))
 env_path = os.path.join(current_dir, ".env")
-load_dotenv(dotenv_path=env_path, override=True)
+load_dotenv(dotenv_path=env_path)
 
-from src.config import GROQ_MODEL_OPTIONS, HF_MODEL_OPTIONS
-from src.youtube_loader import YouTubeTranscriptLoader
+from src.config import DEFAULT_GROQ_MODEL, GROQ_API_KEY, GROQ_MODEL_OPTIONS, HF_MODEL_OPTIONS, HF_TOKEN
+from src.youtube_loader import CAPTION_LIMIT, YouTubeTranscriptLoader, extract_video_id
 from src.text_processing import split_documents
-from src.vectorstore import build_vectorstore, get_retriever, get_embeddings
+from src.vectorstore import build_vectorstore, get_retriever
 from src.llm_setup import get_llm
 from src.chains import build_conversational_chain, build_streaming_chain, clear_session_history, get_session_history
 from src.agent_tools import build_agent
@@ -49,38 +52,28 @@ app = FastAPI(title="YT-Sage API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[origin.strip() for origin in os.getenv(
+        "CORS_ORIGINS", "http://localhost:5173,http://localhost:4173,https://youyap.vercel.app"
+    ).split(",") if origin.strip()],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-@app.on_event("startup")
-def startup_event():
-    # Pre-warm embedding model into RAM during container startup
-    try:
-        get_embeddings()
-    except Exception as e:
-        print("Embedding warm-up notice:", e)
-
 # session_id -> {"retriever", "chain", "agent", "video_id"}
 MAX_SESSIONS = 50
 SESSIONS = {}
+SESSION_LOCK = Lock()
 
 
 def store_session(session_id: str, session_data: dict):
     """Stores a session in-memory, evicting the oldest session if MAX_SESSIONS is exceeded."""
-    if len(SESSIONS) >= MAX_SESSIONS:
-        oldest_id = next(iter(SESSIONS))
-        logger.info(f"Evicting oldest session to prevent memory leak: {oldest_id}")
-        SESSIONS.pop(oldest_id, None)
-        clear_session_history(oldest_id)
-    SESSIONS[session_id] = session_data
-
-
-import urllib.request
-import json
-from src.youtube_loader import extract_video_id
+    with SESSION_LOCK:
+        if len(SESSIONS) >= MAX_SESSIONS:
+            oldest_id = next(iter(SESSIONS))
+            SESSIONS.pop(oldest_id)
+            clear_session_history(oldest_id)
+        SESSIONS[session_id] = session_data
 
 
 def get_video_title(video_url: str) -> str:
@@ -90,7 +83,7 @@ def get_video_title(video_url: str) -> str:
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
         with urllib.request.urlopen(req, timeout=5) as response:
             data = json.loads(response.read().decode())
-            return data.get("title", f"Video {video_id}")
+            return data.get("title") or f"Video {video_id}"
     except Exception:
         return "Loaded YouTube Stream"
 
@@ -103,12 +96,14 @@ def generate_video_overview(llm, title: str, chunks: List[Document]) -> tuple[st
             ["What can you help me with?", "Explain RAG architecture", "How to use this tool?"]
         )
 
-    context_sample = "\n\n".join(c.page_content[:250] for c in chunks[:3])
+    sample_count = min(8, len(chunks))
+    indexes = [round(i * (len(chunks) - 1) / max(1, sample_count - 1)) for i in range(sample_count)]
+    context_sample = "\n\n".join(chunks[index].page_content[:650] for index in indexes)
     prompt = (
         f"You are analyzing a YouTube video titled '{title}'.\n"
         f"Transcript excerpt:\n{context_sample}\n\n"
         "Provide:\n"
-        "1. A 2-bullet concise executive summary (markdown format).\n"
+        "1. A 2-bullet concise summary of the sampled transcript (markdown format).\n"
         "2. Exactly 3 short, intriguing questions a viewer should ask about this video.\n"
         "Respond ONLY in valid JSON matching this schema:\n"
         "{\n"
@@ -120,6 +115,12 @@ def generate_video_overview(llm, title: str, chunks: List[Document]) -> tuple[st
         raw = llm.invoke(prompt).content
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.MULTILINE)
         data = json.loads(cleaned)
+        summary = data.get("summary")
+        questions = data.get("suggested_questions")
+        if not isinstance(summary, str) or not isinstance(questions, list) or not all(
+            isinstance(question, str) and question.strip() for question in questions
+        ) or len(questions) != 3:
+            raise ValueError("The model returned an incomplete overview.")
         return (
             data.get("summary", f"Loaded '{title}' with {len(chunks)} indexed segments."),
             data.get("suggested_questions", [
@@ -129,7 +130,7 @@ def generate_video_overview(llm, title: str, chunks: List[Document]) -> tuple[st
             ])
         )
     except Exception as e:
-        logger.warning(f"Overview generation fallback: {e}")
+        logger.warning("Overview generation fallback: %s", type(e).__name__)
         return (
             f"Video '{title}' indexed with {len(chunks)} timestamped segments.",
             [
@@ -141,9 +142,10 @@ def generate_video_overview(llm, title: str, chunks: List[Document]) -> tuple[st
 
 
 class LoadVideoRequest(BaseModel):
-    video_url: str
+    video_url: str = Field(min_length=1, max_length=2048)
     provider: str = "groq"          # "groq" | "huggingface"
-    model_name: str
+    model_name: str = Field(default=DEFAULT_GROQ_MODEL, max_length=150)
+    captions: str | None = Field(default=None, max_length=CAPTION_LIMIT)
 
 
 class LoadVideoResponse(BaseModel):
@@ -157,7 +159,7 @@ class LoadVideoResponse(BaseModel):
 
 class ChatRequest(BaseModel):
     session_id: str
-    question: str
+    question: str = Field(min_length=1, max_length=4000, pattern=r"\S")
     use_agent: bool = False
 
 
@@ -181,6 +183,7 @@ def get_config():
     return {
         "groq_models": GROQ_MODEL_OPTIONS,
         "hf_models": HF_MODEL_OPTIONS,
+        "enabled_providers": [name for name, key in (("groq", GROQ_API_KEY), ("huggingface", HF_TOKEN)) if key],
         "google_client_id": os.getenv("GOOGLE_CLIENT_ID", ""),
     }
 
@@ -209,28 +212,24 @@ def google_auth(req: GoogleAuthRequest):
             "picture": picture,
             "userid": userid
         }
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid Google ID Token: {str(e)}")
+    except HTTPException:
+        raise
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Google sign-in could not be verified.")
 
 
 @app.post("/api/session/load", response_model=LoadVideoResponse)
 def load_video(req: LoadVideoRequest):
-    logger.info(f"Loading video: {req.video_url} (provider={req.provider}, model={req.model_name})")
     try:
+        llm = get_llm(req.provider, req.model_name)
         if req.video_url == "temp-chat":
-            docs = [Document(page_content="Temporary general chat session. You can ask anything.", metadata={"video_id": "temp-chat", "source": "temp-chat"})]
-            chunks = docs
-            vectorstore = build_vectorstore(chunks)
-            retriever = get_retriever(vectorstore, chunks)
-            llm = get_llm(req.provider, req.model_name)
             session_id = str(uuid.uuid4())
             title = "Temporary Chat"
             
             store_session(session_id, {
-                "retriever": retriever,
-                "chain": build_conversational_chain(llm, retriever),
-                "stream_chain": build_streaming_chain(llm, retriever),
-                "agent": build_agent(llm, retriever),
+                "chain": build_conversational_chain(llm, None),
+                "stream_chain": build_streaming_chain(llm, None),
+                "agent": None,
                 "video_id": "temp-chat",
                 "title": title,
             })
@@ -248,13 +247,11 @@ def load_video(req: LoadVideoRequest):
             )
 
         loader = YouTubeTranscriptLoader(req.video_url)
-        docs = loader.load()
+        docs = loader.load(req.captions)
         chunks = split_documents(docs)
         vectorstore = build_vectorstore(chunks)
         # Pass chunks to initialize HybridRetriever (Dense FAISS + BM25 keyword matching)
         retriever = get_retriever(vectorstore, chunks)
-
-        llm = get_llm(req.provider, req.model_name)
 
         session_id = str(uuid.uuid4())
         
@@ -283,9 +280,20 @@ def load_video(req: LoadVideoRequest):
             summary=summary,
             suggested_questions=suggested_questions,
         )
-    except Exception as e:
-        logger.error(f"Failed to load video: {e}")
+    except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except Exception:
+        logger.exception("Video indexing failed.")
+        raise HTTPException(status_code=500, detail="The video could not be indexed. Try again.")
+
+
+def inference_error(error: Exception) -> HTTPException:
+    status = getattr(error, "status_code", None)
+    if status in {401, 403}:
+        return HTTPException(503, "The server's inference credentials could not be accepted.")
+    if status == 429:
+        return HTTPException(429, "The inference provider is rate limited. Try again shortly.")
+    return HTTPException(502, "The inference provider could not complete this answer. Try again.")
 
 
 @app.post("/api/chat", response_model=ChatResponse)
@@ -295,7 +303,7 @@ def chat(req: ChatRequest):
         raise HTTPException(status_code=404, detail="Session not found. Load a video first.")
 
     try:
-        if req.use_agent:
+        if req.use_agent and session["agent"] is not None:
             history = get_session_history(req.session_id)
             result = session["agent"].invoke(
                 {"question": req.question, "chat_history": history.messages}
@@ -314,7 +322,8 @@ def chat(req: ChatRequest):
             confidence=result.confidence,
         )
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.warning("Chat failed: %s", type(e).__name__)
+        raise inference_error(e) from e
 
 
 @app.post("/api/chat/stream")
@@ -325,14 +334,7 @@ async def chat_stream(req: ChatRequest):
 
     async def event_generator():
         try:
-            stream_chain = session.get("stream_chain")
-            if not stream_chain:
-                llm = get_llm("groq", "llama-3.1-8b-instant")
-                stream_chain = build_streaming_chain(llm, session["retriever"])
-                session["stream_chain"] = stream_chain
-
-            # Stream tokens in real-time from the LCEL chain
-            async for token in stream_chain.astream(
+            async for token in session["stream_chain"].astream(
                 {"question": req.question},
                 config={"configurable": {"session_id": req.session_id}}
             ):
@@ -342,10 +344,10 @@ async def chat_stream(req: ChatRequest):
 
             yield "data: [DONE]\n\n"
         except Exception as err:
-            logger.error(f"Error during stream generation: {err}")
-            err_data = json.dumps({"error": str(err)})
+            logger.warning("Streaming chat failed: %s", type(err).__name__)
+            failure = inference_error(err)
+            err_data = json.dumps({"error": failure.detail, "status": failure.status_code})
             yield f"data: {err_data}\n\n"
-            yield "data: [DONE]\n\n"
 
     return StreamingResponse(
         event_generator(),
@@ -360,6 +362,8 @@ async def chat_stream(req: ChatRequest):
 
 @app.post("/api/session/clear")
 def clear_session(req: ClearRequest):
+    if req.session_id not in SESSIONS:
+        raise HTTPException(status_code=404, detail="Session expired. Load the video again.")
     clear_session_history(req.session_id)
     return {"status": "cleared"}
 

@@ -8,7 +8,12 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from langchain_core.documents import Document
 from src.vectorstore import build_vectorstore, get_retriever
+from src.config import DEFAULT_GROQ_MODEL
 from src.llm_setup import get_llm
+import src.llm_setup as llm_setup
+
+# These tests construct clients without making inference requests.
+llm_setup.GROQ_API_KEY = llm_setup.GROQ_API_KEY or 'local-test-key'
 from src.agent_tools import build_agent
 
 def test_agent_tools():
@@ -20,7 +25,7 @@ def test_agent_tools():
     ]
     vectorstore = build_vectorstore(docs)
     retriever = get_retriever(vectorstore, docs)
-    llm = get_llm("groq", "llama-3.1-8b-instant")
+    llm = get_llm("groq", DEFAULT_GROQ_MODEL)
     
     agent_executor = build_agent(llm, retriever)
     assert agent_executor is not None, "AgentExecutor should be initialized"
@@ -40,7 +45,7 @@ def test_chapter_and_code_tool_invocations():
     ]
     vectorstore = build_vectorstore(docs)
     retriever = get_retriever(vectorstore, docs)
-    llm = get_llm("groq", "llama-3.1-8b-instant")
+    llm = get_llm("groq", DEFAULT_GROQ_MODEL)
     agent_executor = build_agent(llm, retriever)
     
     tools_dict = {t.name: t for t in agent_executor.tools}

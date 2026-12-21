@@ -1,77 +1,61 @@
-"""
-Integration Smoke Test Suite:
-Validates FastAPI endpoints end-to-end using TestClient.
-"""
-import json
-import sys
-import os
+"""Exercise the API with a deterministic model and a real caption index."""
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+import json
+from pathlib import Path
+import sys
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableLambda
+
 from main import app
+from src.chains import get_session_history
 
-def run_integration_tests():
+
+def test_api_smoke():
     client = TestClient(app)
+    assert client.get("/api/health").json() == {"status": "ok"}
+    assert {"groq_models", "hf_models", "enabled_providers"} <= client.get("/api/config").json().keys()
 
-    print("[INTEGRATION 1] Testing /api/health...")
-    res = client.get("/api/health")
-    assert res.status_code == 200, f"Expected 200, got {res.status_code}"
-    assert res.json() == {"status": "ok"}
-    print("  -> PASS /api/health")
+    def model_response(prompt):
+        if isinstance(prompt, str):
+            return AIMessage(content=json.dumps({
+                "summary": "- Plants convert light into chemical energy.",
+                "suggested_questions": ["What energy is stored?", "Where is it stored?", "What is chlorophyll?"],
+            }))
+        return AIMessage(content="Plants store chemical energy. [00:12]")
 
-    print("[INTEGRATION 2] Testing /api/config...")
-    res = client.get("/api/config")
-    assert res.status_code == 200
-    data = res.json()
-    assert "groq_models" in data
-    assert "hf_models" in data
-    print("  -> PASS /api/config: models verified")
+    captions = "WEBVTT\n\n00:12.000 --> 00:15.000\nPlants convert light into chemical energy.\n"
+    with (
+        patch("main.get_llm", return_value=RunnableLambda(model_response)),
+        patch("main.get_video_title", return_value="Photosynthesis"),
+        patch("main.build_agent"),
+    ):
+        result = client.post("/api/session/load", json={"video_url": "dQw4w9WgXcQ", "captions": captions})
+        assert result.status_code == 200, result.text
+        session = result.json()
+        assert session["title"] == "Photosynthesis"
+        assert session["num_chunks"] == 1
+        assert len(session["suggested_questions"]) == 3
+        temp = client.post("/api/session/load", json={"video_url": "temp-chat"}).json()
+        assert temp["num_chunks"] == 0
 
-    print("[INTEGRATION 3] Testing /api/session/load with temp-chat...")
-    res = client.post("/api/session/load", json={
-        "video_url": "temp-chat",
-        "provider": "groq",
-        "model_name": "llama-3.1-8b-instant"
-    })
-    assert res.status_code == 200, f"Failed load: {res.text}"
-    session_data = res.json()
-    session_id = session_data["session_id"]
-    assert session_id is not None
-    assert len(session_data["suggested_questions"]) == 3
-    print(f"  -> PASS /api/session/load: session_id={session_id[:8]}... questions count={len(session_data['suggested_questions'])}")
+    for session_id in (session["session_id"], temp["session_id"]):
+        payload = {"session_id": session_id, "question": "How do plants store energy?"}
+        streamed = client.post("/api/chat/stream", json=payload)
+        assert streamed.status_code == 200
+        assert "Plants store chemical energy." in streamed.text
+        assert "data: [DONE]" in streamed.text and '"error"' not in streamed.text
+        assert len(get_session_history(session_id).messages) == 2
+        assert client.post("/api/session/clear", json={"session_id": session_id}).status_code == 200
+        assert not get_session_history(session_id).messages
 
-    print("[INTEGRATION 4] Testing /api/chat/stream with temp-chat session...")
-    stream_res = client.post("/api/chat/stream", json={
-        "session_id": session_id,
-        "question": "What is this tool?",
-        "use_agent": False
-    })
-    assert stream_res.status_code == 200, f"Stream failed: {stream_res.text}"
-    tokens = []
-    for line in stream_res.iter_lines():
-        if line.startswith("data: "):
-            payload = line[6:]
-            if payload == "[DONE]":
-                break
-            try:
-                parsed = json.loads(payload)
-                if "token" in parsed:
-                    tokens.append(parsed["token"])
-            except Exception:
-                pass
-    full_text = "".join(tokens)
-    print(f"  -> PASS /api/chat/stream: received {len(tokens)} token events ({len(full_text)} chars)")
+    assert client.post("/api/chat/stream", json={"session_id": "missing", "question": "Hello"}).status_code == 404
 
-    print("[INTEGRATION 5] Testing /api/session/clear...")
-    clear_res = client.post("/api/session/clear", json={"session_id": session_id})
-    assert clear_res.status_code == 200
-    assert clear_res.json() == {"status": "cleared"}
-    print("  -> PASS /api/session/clear")
-
-    print("\n" + "=" * 60)
-    print("[OK] ALL INTEGRATION SMOKE TESTS PASSED (5/5)")
-    print("=" * 60)
 
 if __name__ == "__main__":
-    run_integration_tests()
+    test_api_smoke()
+    print("API smoke tests passed.")

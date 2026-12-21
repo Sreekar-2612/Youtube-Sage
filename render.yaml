@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: youtube-sage-backend
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: GROQ_API_KEY
+        sync: false
+      - key: FORCE_LIGHTWEIGHT_EMBEDDINGS
+        value: "true"
+      - key: CORS_ORIGINS
+        value: https://youyap.vercel.app

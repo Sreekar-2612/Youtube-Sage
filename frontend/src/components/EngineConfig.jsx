@@ -29,6 +29,7 @@ export default function EngineConfig({
           <div className="grid grid-cols-2 gap-2">
             <button
               onClick={() => setProvider("groq")}
+              disabled={config?.enabled_providers && !config.enabled_providers.includes("groq")}
               className={`p-3 text-center rounded font-label-technical text-xs uppercase transition-all duration-700 ${
                 provider === "groq"
                   ? "bg-primary text-on-primary font-bold border-2 border-primary-container shadow-[2px_2px_0px_0px_rgba(184,19,17,1)]"
@@ -39,6 +40,7 @@ export default function EngineConfig({
             </button>
             <button
               onClick={() => setProvider("huggingface")}
+              disabled={config?.enabled_providers && !config.enabled_providers.includes("huggingface")}
               className={`p-3 text-center rounded font-label-technical text-xs uppercase transition-all duration-700 ${
                 provider === "huggingface"
                   ? "bg-primary text-on-primary font-bold border-2 border-primary-container shadow-[2px_2px_0px_0px_rgba(184,19,17,1)]"
@@ -74,7 +76,10 @@ export default function EngineConfig({
           <span className="font-label-technical text-xs text-on-surface-variant uppercase font-semibold">
             Agent Mode (Tool Calling)
           </span>
-          <div
+          <button
+            type="button"
+            aria-label="Agent mode"
+            aria-pressed={useAgent}
             className={`w-12 h-6 border-2 relative cursor-pointer bg-surface-container-lowest rounded-full transition-colors duration-300 ${
               useAgent ? "border-primary" : "border-secondary"
             }`}
@@ -85,7 +90,7 @@ export default function EngineConfig({
                 useAgent ? "translate-x-6 bg-primary" : "translate-x-0 bg-secondary"
               }`}
             ></div>
-          </div>
+          </button>
         </div>
 
         <div className="engine-stats">

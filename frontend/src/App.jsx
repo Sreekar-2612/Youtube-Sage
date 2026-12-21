@@ -12,6 +12,8 @@ export default function App() {
     const [useAgent, setUseAgent] = useState(false);
 
     const [videoUrl, setVideoUrl] = useState("");
+    const [seek, setSeek] = useState(null);
+    const [captionFile, setCaptionFile] = useState(null);
     const [session, setSession] = useState(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
@@ -33,39 +35,43 @@ export default function App() {
     // Google Authentication state
     const [user, setUser] = useState(() => {
         const saved = localStorage.getItem("yt_sage_user");
-        return saved ? JSON.parse(saved) : null;
+        try {
+            return saved ? JSON.parse(saved) : null;
+        } catch {
+            return null;
+        }
     });
     const [googleClientId, setGoogleClientId] = useState("");
     const [theme, setTheme] = useState(() => localStorage.getItem("theme") || "light");
     const [isPrivate, setIsPrivate] = useState(false);
 
-    useEffect(() => {
+    const [previousSession, setPreviousSession] = useState(null);
+
+    async function togglePrivateChat() {
+        if (loading || sending || !modelName) return;
+        setError(null);
         if (isPrivate) {
-            setMessages([]);
-            if (!session) {
-                api.loadVideo("temp-chat", provider, modelName)
-                    .then(result => {
-                        setSession(result);
-                        setSessionMessages(prev => ({
-                            ...prev,
-                            [result.session_id]: []
-                        }));
-                    })
-                    .catch(e => setError("Failed to initialize private chat: " + e.message));
-            }
-        } else {
-            if (session) {
-                if (session.video_id === "temp-chat") {
-                    setSession(null);
-                    setMessages([]);
-                } else {
-                    setMessages(sessionMessages[session.session_id] || []);
-                }
-            } else {
-                setMessages([]);
-            }
+            setIsPrivate(false);
+            setSession(previousSession);
+            setMessages(previousSession ? sessionMessages[previousSession.session_id] || [] : []);
+            setPreviousSession(null);
+            return;
         }
-    }, [isPrivate]);
+
+        setLoading(true);
+        try {
+            const result = await api.loadVideo("temp-chat", provider, modelName);
+            setPreviousSession(session);
+            setIsPrivate(true);
+            setSession(result);
+            setSeek(null);
+            setMessages([]);
+        } catch (error) {
+            setError(error.message);
+        } finally {
+            setLoading(false);
+        }
+    }
 
     useEffect(() => {
         if (theme === "dark") {
@@ -81,7 +87,9 @@ export default function App() {
             .getConfig()
             .then((cfg) => {
                 setConfig(cfg);
-                setModelName(Object.values(cfg.groq_models)[0]);
+                const enabled = cfg.enabled_providers || ["groq", "huggingface"];
+                if (enabled.length) setProvider(enabled[0]);
+                else setError("No inference provider is configured on the server.");
                 if (cfg.google_client_id) {
                     setGoogleClientId(cfg.google_client_id);
                 }
@@ -147,15 +155,19 @@ export default function App() {
         setMessages([]);
         setHistory([]);
         setSessionMessages({});
+        setIsPrivate(false);
+        setPreviousSession(null);
     }
 
     useEffect(() => {
         if (!config) return;
         const options = provider == "groq" ? config.groq_models : config.hf_models;
-        setModelName(Object.values(options)[0]);
+        const enabled = config.enabled_providers || ["groq", "huggingface"];
+        setModelName(enabled.includes(provider) ? Object.values(options)[0] || "" : "");
     }, [provider, config]);
 
     async function handleLoad() {
+        if (loading || sending || !modelName) return;
         const trimmedVideoUrl = videoUrl.trim();
         if (!trimmedVideoUrl) {
             setError("Paste a YouTube link first.");
@@ -168,8 +180,11 @@ export default function App() {
         setLastThroughput(0);
         setQueryCount(0);
         try {
-            const result = await api.loadVideo(trimmedVideoUrl, provider, modelName);
+            if (captionFile?.size > 500_000) throw new Error("Caption files must be 500 KB or smaller.");
+            const captions = captionFile ? await captionFile.text() : undefined;
+            const result = await api.loadVideo(trimmedVideoUrl, provider, modelName, captions);
             setSession(result);
+            setSeek(null);
             setMessages([]);
 
             // Add to stack history (most recent on top) if not private
@@ -197,191 +212,66 @@ export default function App() {
         }
     }
 
-    const [seekSeconds, setSeekSeconds] = useState(0);
-
-    const handleSeek = (sec) => {
-        setSeekSeconds(sec);
-    };
+    function handleSeek(seconds) {
+        setSeek({ videoId: session.video_id, seconds, id: performance.now() });
+        setActiveView("source");
+    }
 
     async function handleSend(question) {
-        const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-        const userMsg = { role: "user", content: question, timestamp };
-        setMessages((prev) => {
-            const nextMsgs = [...prev, userMsg];
-            if (!isPrivate) {
-                setSessionMessages(prevMap => ({
-                    ...prevMap,
-                    [session.session_id]: nextMsgs
-                }));
-            }
-            return nextMsgs;
+        if (!session || sending || loading || !question.trim()) return;
+        const timestamp = () => new Date().toLocaleTimeString([], {
+            hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
         });
+        const turn = [...messages, { role: "user", content: question, timestamp: timestamp() }];
+        const reply = { role: "assistant", content: "", timestamp: timestamp() };
+        const start = performance.now();
+        const agent = useAgent && session.video_id !== "temp-chat";
 
+        setMessages(agent ? turn : [...turn, { ...reply, isStreaming: true }]);
         setSending(true);
         setError(null);
-        const startTime = Date.now();
-        const botTimestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-
-        if (!useAgent) {
-            // Real-time SSE streaming path
-            const botMsg = {
-                role: "assistant",
-                content: "",
-                timestamp: botTimestamp,
-                isStreaming: true,
-            };
-
-            setMessages(prev => [...prev, botMsg]);
-
-            try {
-                await api.chatStream(
-                    session.session_id,
-                    question,
-                    false,
-                    (token, accumulated) => {
-                        setMessages(prev => {
-                            const updated = [...prev];
-                            const lastIdx = updated.length - 1;
-                            if (lastIdx >= 0 && updated[lastIdx].role === "assistant") {
-                                updated[lastIdx] = {
-                                    ...updated[lastIdx],
-                                    content: accumulated,
-                                };
-                            }
-                            return updated;
-                        });
-                    },
-                    (finalText) => {
-                        const elapsed = Date.now() - startTime;
-                        setLastLatency(elapsed);
-                        setTotalLatency(prev => prev + elapsed);
-                        setQueryCount(prev => prev + 1);
-
-                        const words = finalText.trim().split(/\s+/).length;
-                        const tokens = Math.max(1, Math.round(words * 1.3));
-                        const throughput = elapsed > 0 ? Math.round((tokens / (elapsed / 1000)) * 10) / 10 : 0;
-                        setLastThroughput(throughput);
-
-                        setMessages(prev => {
-                            const updated = [...prev];
-                            const lastIdx = updated.length - 1;
-                            if (lastIdx >= 0 && updated[lastIdx].role === "assistant") {
-                                updated[lastIdx] = {
-                                    ...updated[lastIdx],
-                                    content: finalText,
-                                    isStreaming: false,
-                                };
-                            }
-                            if (!isPrivate) {
-                                setSessionMessages(prevMap => ({
-                                    ...prevMap,
-                                    [session.session_id]: updated
-                                }));
-                            }
-                            return updated;
-                        });
-                    },
-                    async (err) => {
-                        console.warn("Stream issue, falling back to standard invoke:", err);
-                        try {
-                            const result = await api.chat(session.session_id, question, false);
-                            setMessages(prev => {
-                                const updated = [...prev];
-                                const lastIdx = updated.length - 1;
-                                if (lastIdx >= 0 && updated[lastIdx].role === "assistant") {
-                                    updated[lastIdx] = {
-                                        role: "assistant",
-                                        content: result.answer,
-                                        keyPoints: result.key_points,
-                                        confidence: result.confidence,
-                                        timestamp: botTimestamp,
-                                        isStreaming: false,
-                                    };
-                                }
-                                if (!isPrivate) {
-                                    setSessionMessages(prevMap => ({
-                                        ...prevMap,
-                                        [session.session_id]: updated
-                                    }));
-                                }
-                                return updated;
-                            });
-                        } catch (fallbackErr) {
-                            setError(fallbackErr.message);
-                            setMessages(prev => {
-                                const updated = [...prev];
-                                const lastIdx = updated.length - 1;
-                                if (lastIdx >= 0 && updated[lastIdx].role === "assistant") {
-                                    updated[lastIdx] = {
-                                        ...updated[lastIdx],
-                                        content: `⚠️ Failed to generate response: ${fallbackErr.message}`,
-                                        isStreaming: false,
-                                    };
-                                }
-                                return updated;
-                            });
-                        }
-                    }
-                );
-            } catch (e) {
-                setError(e.message);
-            } finally {
-                setSending(false);
-            }
-            return;
-        }
-
-        // Agent tool-calling path
         try {
-            const result = await api.chat(session.session_id, question, useAgent);
-            const endTime = Date.now();
-            const elapsed = endTime - startTime;
-
+            const result = agent
+                ? await api.chat(session.session_id, question, true)
+                : { answer: await api.chatStream(session.session_id, question, (text) => {
+                    setMessages([...turn, { ...reply, content: text, isStreaming: true }]);
+                }) };
+            const elapsed = Math.round(performance.now() - start);
+            const tokens = Math.round(result.answer.trim().split(/\\s+/).length * 1.3);
             setLastLatency(elapsed);
-            setTotalLatency((prev) => prev + elapsed);
-            setQueryCount((prev) => prev + 1);
-
-            const words = result.answer.trim().split(/\s+/).length;
-            const tokens = Math.max(1, Math.round(words * 1.3));
-            const throughput = elapsed > 0 ? Math.round((tokens / (elapsed / 1000)) * 10) / 10 : 0;
-            setLastThroughput(throughput);
-
-            const botMsg = {
-                role: "assistant",
+            setTotalLatency(prev => prev + elapsed);
+            setQueryCount(prev => prev + 1);
+            setLastThroughput(elapsed ? Math.round(tokens * 10_000 / elapsed) / 10 : 0);
+            const finished = [...turn, {
+                ...reply,
                 content: result.answer,
                 keyPoints: result.key_points,
                 confidence: result.confidence,
-                timestamp: botTimestamp,
-            };
-            setMessages((prev) => {
-                const nextMsgs = [...prev, botMsg];
-                if (!isPrivate) {
-                    setSessionMessages(prevMap => ({
-                        ...prevMap,
-                        [session.session_id]: nextMsgs
-                    }));
-                }
-                return nextMsgs;
-            });
-        } catch (e) {
-            setError(e.message);
+            }];
+            setMessages(finished);
+            if (!isPrivate) setSessionMessages(prev => ({ ...prev, [session.session_id]: finished }));
+        } catch (error) {
+            setMessages(messages);
+            setError(error.status === 404 ? "Session expired. Inspect the video again to continue." : error.message);
         } finally {
             setSending(false);
         }
     }
 
     async function handleClearMemory() {
-        if (!session) return;
-        await api.clearSession(session.session_id);
-        setMessages([]);
-        setLastLatency(0);
-        setTotalLatency(0);
-        setLastThroughput(0);
-        setQueryCount(0);
-        setSessionMessages(prevMap => ({
-            ...prevMap,
-            [session.session_id]: []
-        }));
+        if (!session || sending || loading) return;
+        setError(null);
+        try {
+            await api.clearSession(session.session_id);
+            setMessages([]);
+            setLastLatency(0);
+            setTotalLatency(0);
+            setLastThroughput(0);
+            setQueryCount(0);
+            setSessionMessages(prev => ({ ...prev, [session.session_id]: [] }));
+        } catch (error) {
+            setError(error.message);
+        }
     }
 
     const [pingStatus, setPingStatus] = useState("Idle"); // "Idle" | "Checking..." | "Online (Xms)" | "Offline"
@@ -389,6 +279,7 @@ export default function App() {
 
 
     function handleSelectSession(histItem) {
+        if (sending || loading || isPrivate) return;
         setSession({
             session_id: histItem.session_id,
             video_id: histItem.video_id,
@@ -493,9 +384,12 @@ export default function App() {
                         setVideoUrl={setVideoUrl}
                         onLoad={handleLoad}
                         loading={loading}
+                        canLoad={Boolean(modelName) && !sending}
+                        captionFile={captionFile}
+                        setCaptionFile={setCaptionFile}
                         session={session}
                         onClearMemory={handleClearMemory}
-                        seekSeconds={seekSeconds}
+                        seek={seek?.videoId === session?.video_id ? seek : null}
                     />
                     <EngineConfig
                         config={config}
@@ -619,7 +513,7 @@ export default function App() {
                 session={session}
                 messages={messages}
                 onSend={handleSend}
-                sending={sending}
+                sending={sending || loading}
                 useAgent={useAgent}
                 onSeek={handleSeek}
             />
@@ -787,7 +681,8 @@ export default function App() {
                             <input aria-label="Global search" placeholder="Search dialogue, concepts, timestamps..." />
                         </div>
                         <button 
-                            onClick={() => setIsPrivate(!isPrivate)}
+                            onClick={togglePrivateChat}
+                            disabled={loading || sending || !modelName}
                             className={`material-symbols-outlined transition-colors cursor-pointer outline-none ${
                                 isPrivate 
                                     ? "text-[#eab308]" 
