@@ -256,7 +256,7 @@ export default function App() {
                     setMessages([...turn, { ...reply, content: text, isStreaming: true }]);
                 }) };
             const elapsed = Math.round(performance.now() - start);
-            const tokens = Math.round(result.answer.trim().split(/\\s+/).length * 1.3);
+            const tokens = Math.round(result.answer.trim().split(/\s+/).length * 1.3);
             setLastLatency(elapsed);
             setTotalLatency(prev => prev + elapsed);
             setQueryCount(prev => prev + 1);

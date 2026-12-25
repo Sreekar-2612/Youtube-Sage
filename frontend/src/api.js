@@ -1,4 +1,5 @@
-const BASE_URL = (import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:8000" : "")).replace(/\/+$/, "");
+const env = import.meta.env || {};
+const BASE_URL = (env.VITE_API_URL || (env.DEV ? "http://localhost:8000" : "")).replace(/\/+$/, "");
 
 // Default timeout: 120s for video loading (Render cold start + transcript + vectorstore), 60s for chat
 const DEFAULT_TIMEOUT = 120_000;
@@ -102,7 +103,7 @@ export const api = {
                 const { value, done } = await reader.read();
                 if (done) break;
                 buffer += decoder.decode(value, { stream: true });
-                const events = buffer.split(/\\r?\\n\\r?\\n/);
+                const events = buffer.split(/\r?\n\r?\n/);
                 buffer = events.pop();
 
                 for (const event of events) {
