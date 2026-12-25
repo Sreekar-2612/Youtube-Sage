@@ -59,7 +59,7 @@ export default function MessageCard({ role, content, keyPoints, confidence, time
   }
 
   // Pre-process markdown to convert timestamp citations like [02:15] to markdown links
-  const processedContent = (content || "").replace(/\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]/g, (match, p1, p2, p3) => {
+  const processedContent = (content || "").replace(/\[(\d{1,3}):(\d{2})(?::(\d{2}))?\]/g, (match, p1, p2, p3) => {
     let totalSec = 0;
     if (p3 !== undefined) {
       totalSec = parseInt(p1, 10) * 3600 + parseInt(p2, 10) * 60 + parseInt(p3, 10);

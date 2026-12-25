@@ -1,12 +1,11 @@
 import { loadCaptions, videoId, videoTitle } from "../server/captions.js";
 import {
-    agentAnswer, MODEL, sampleChunks, searchAnswer, SEARCH_MODEL, streamAnswer, timestamp,
+    agentAnswer, availableModels, sampleChunks, searchAnswer, SEARCH_MODEL, streamAnswer, timestamp,
 } from "../server/answers.js";
 
 const CONFIG = {
     groq_models: {},
     hf_models: {},
-    gateway_models: { "Gemini Flash Lite": MODEL, "Caption search": SEARCH_MODEL },
     enabled_providers: ["gateway"],
     browser_sessions: true,
 };
@@ -30,14 +29,23 @@ async function session(data) {
         });
     }
     let id;
-    let chunks;
-    let title;
     try {
         id = videoId(data.video_url);
-        [chunks, title] = await Promise.all([loadCaptions(id, data.captions), videoTitle(id)]);
     } catch (error) {
         return json({ detail: error.message }, 422);
     }
+    const titlePromise = videoTitle(id);
+    let chunks;
+    try {
+        chunks = await loadCaptions(id, data.captions);
+    } catch (error) {
+        if (typeof data.captions === "string") return json({ detail: error.message }, 422);
+        return json({
+            session_id: crypto.randomUUID(), video_id: id, title: await titlePromise,
+            chunks: [], num_chunks: 0, caption_error: error.message,
+        });
+    }
+    const title = await titlePromise;
     const characters = chunks.reduce((length, chunk) => length + chunk.text.length, 0);
     if (characters > 500_000 || chunks.length > 1000) {
         return json({ detail: "This transcript is too long. Attach a shorter excerpt to inspect it." }, 422);
@@ -64,10 +72,12 @@ function chatContext(data) {
     if (chunks.reduce((length, chunk) => length + chunk.text.length, 0) > 500_000) return null;
     const general = video === "temp-chat";
     if (!general && !chunks.length) return null;
+    const models = Object.values(availableModels());
+    if (model && !models.includes(model)) return null;
     const recent = Array.isArray(history) ? history.slice(-6)
         .filter(turn => ["user", "assistant"].includes(turn?.role) && typeof turn.content === "string")
         .map(turn => ({ role: turn.role, content: turn.content.slice(0, 1200) })) : [];
-    return { question: question.trim(), model, general, chunks, history: recent };
+    return { question: question.trim(), model: model || models[0], general, chunks, history: recent };
 }
 
 async function chat(data, stream) {
@@ -123,7 +133,7 @@ export async function handler(request) {
     const route = url.searchParams.get("route") || url.pathname.replace(/^\/api\//, "");
     if (request.method === "GET") {
         if (route === "health") return json({ status: "ok" });
-        if (route === "config") return json(CONFIG);
+        if (route === "config") return json({ ...CONFIG, gateway_models: availableModels() });
         return json({ detail: "API endpoint not found." }, 404);
     }
     if (request.method !== "POST") return json({ detail: "Method not allowed." }, 405);

@@ -64,3 +64,13 @@ test("streams gateway tokens when the model is available", async t => {
         else process.env.AI_GATEWAY_API_KEY = saved;
     }
 });
+
+test("opens the video and requests captions when automatic lookup is blocked", async t => {
+    t.mock.method(globalThis, "fetch", async () => Response.json({ title: "Science class" }));
+    const response = await request("session/load", { video_url: ID });
+    const session = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(session.video_id, ID);
+    assert.equal(session.num_chunks, 0);
+    assert.match(session.caption_error, /Attach a VTT/);
+});

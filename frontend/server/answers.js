@@ -1,7 +1,19 @@
 import { getVercelOidcToken } from "@vercel/oidc";
 
 export const MODEL = "google/gemini-2.5-flash-lite";
+export const GROQ_MODEL = "openai/gpt-oss-20b";
 export const SEARCH_MODEL = "caption-search";
+
+export function availableModels() {
+    const models = {};
+    if (process.env.GROQ_API_KEY) models["GPT-OSS 20B (Groq)"] = GROQ_MODEL;
+    if (process.env.ENABLE_AI_GATEWAY !== "false"
+        && (process.env.ENABLE_AI_GATEWAY === "true" || process.env.AI_GATEWAY_API_KEY)) {
+        models["Gemini Flash Lite (Vercel)"] = MODEL;
+    }
+    models["Caption search"] = SEARCH_MODEL;
+    return models;
+}
 
 const COMMON_WORDS = new Set("a an and are as at about be can could did do does for from how i in is it list me of on or should tell that the their this to was were what when where which who why will with would you video explain said".split(" "));
 
@@ -59,13 +71,17 @@ function formatChunks(chunks) {
     ).join("\n\n");
 }
 
-async function gatewayRequest(messages, { stream = false, tools } = {}) {
-    if (process.env.ENABLE_AI_GATEWAY === "false") throw new Error("Inference disabled.");
-    const token = process.env.AI_GATEWAY_API_KEY || await getVercelOidcToken();
-    const response = await fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
+async function modelRequest(model, messages, { stream = false, tools } = {}) {
+    const groq = model === GROQ_MODEL && Boolean(process.env.GROQ_API_KEY);
+    const token = groq ? process.env.GROQ_API_KEY : process.env.AI_GATEWAY_API_KEY || await getVercelOidcToken();
+    const host = groq ? "https://api.groq.com/openai" : "https://ai-gateway.vercel.sh";
+    const response = await fetch(host + "/v1/chat/completions", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ model: MODEL, messages, stream, tools, max_tokens: 900 }),
+        body: JSON.stringify({
+            model, messages, stream, tools, max_tokens: 900,
+            ...(groq && { reasoning_format: "hidden", reasoning_effort: "low" }),
+        }),
         signal: AbortSignal.timeout(18_000),
     });
     if (!response.ok) throw new Error(`Inference returned HTTP ${response.status}.`);
@@ -97,10 +113,10 @@ const TRANSCRIPT_TOOL = {
     },
 };
 
-export async function agentAnswer({ question, history, chunks, general }) {
+export async function agentAnswer({ question, history, chunks, general, model }) {
     const excerpts = relevantChunks(chunks, question, history);
     const messages = chatMessages(question, history, excerpts, general);
-    const response = await gatewayRequest(messages, { tools: general ? undefined : [TRANSCRIPT_TOOL] });
+    const response = await modelRequest(model, messages, { tools: general ? undefined : [TRANSCRIPT_TOOL] });
     let message = (await response.json()).choices?.[0]?.message;
     const calls = message?.tool_calls || [];
     if (calls.length) {
@@ -118,16 +134,16 @@ export async function agentAnswer({ question, history, chunks, general }) {
                 content: formatChunks(relevantChunks(chunks, query, history)) || "No matching captions.",
             });
         }
-        message = (await (await gatewayRequest(messages)).json()).choices?.[0]?.message;
+        message = (await (await modelRequest(model, messages)).json()).choices?.[0]?.message;
     }
     if (!message?.content?.trim()) throw new Error("Empty model answer.");
     return message.content;
 }
 
-export async function* streamAnswer({ question, history, chunks, general }) {
+export async function* streamAnswer({ question, history, chunks, general, model }) {
     const excerpts = relevantChunks(chunks, question, history);
     const messages = chatMessages(question, history, excerpts, general);
-    const response = await gatewayRequest(messages, { stream: true });
+    const response = await modelRequest(model, messages, { stream: true });
     const decoder = new TextDecoder();
     let buffer = "";
     for await (const value of response.body) {

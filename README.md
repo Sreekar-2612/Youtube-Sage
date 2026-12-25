@@ -10,8 +10,8 @@ YouTube Sage turns public video captions into a searchable workspace. Paste a li
 
 1. Continue as a guest on the live site.
 2. Paste a YouTube link or video ID, pick an available model, and click **Inspect**.
-3. Ask a question like “What are the three most useful ideas in this video?” or “Where does the speaker walk through the example?”
-4. Click a timestamp in the answer to jump to the cited moment. Turn on **Agent Mode** to ask for chapters, a study quiz, or a list of tools mentioned.
+3. Try a phrase from the video or ask for an overview. Caption search returns relevant excerpts. With an AI model configured, you can ask a question in your own words.
+4. Click a timestamp in the answer to jump to the cited moment. With AI enabled, turn on **Agent Mode** to ask for chapters, a study quiz, or a list of tools mentioned.
 
 If automatic caption lookup is unavailable, open **Attach captions** and paste the text from YouTube’s **Show transcript** panel, or select a `.vtt`, `.srt`, or `.txt` file up to 500 KB, and inspect the same URL. Timestamped VTT and SRT files retain seekable citations. Plain text works as context without timestamps.
 
@@ -34,7 +34,7 @@ The live site loads existing captions, groups them into short timestamped excerp
 | --- | --- |
 | Browser | React 18, Vite, Tailwind CSS, React Markdown, Google Fonts and Material Symbols |
 | Production API | Node.js Vercel Functions, same-origin JSON and Server-Sent Events |
-| Inference | Gemini Flash Lite through Vercel AI Gateway and project OIDC |
+| Inference | Caption search by default, optional GPT-OSS 20B through Groq or Gemini Flash Lite through Vercel AI Gateway |
 | Captions and player | YouTube captions and metadata, optional Supadata native caption lookup, pasted text and VTT/SRT/TXT, YouTube privacy-enhanced embed |
 | Self-hosted API | Python 3.11, FastAPI, Uvicorn, LangChain, FAISS, BM25, Groq or Hugging Face, optional MiniLM embeddings and Google profile sign-in |
 
@@ -80,7 +80,7 @@ Keep provider keys in backend environment variables. Values prefixed with `VITE_
 ## Deploy
 
 1. Import the GitHub repository into Vercel, select Vite, and set the root directory to `frontend`. The included routing configuration serves the app and API on one origin. Leave `VITE_API_URL` unset to use this API.
-2. Enable project OIDC for AI Gateway access. For deployments that use a Gateway API key, add `AI_GATEWAY_API_KEY` as a server environment variable. Set `ENABLE_AI_GATEWAY=false` to use caption search only.
+2. For generative answers, set `GROQ_API_KEY` as a server environment variable, or enable project OIDC and set `ENABLE_AI_GATEWAY=true` on an account with AI Gateway access. A server-side `AI_GATEWAY_API_KEY` can also authenticate Gateway requests. With no provider configured, the site offers caption search.
 3. Optionally set `SUPADATA_API_KEY` on the server to enable a second native caption source. The app uses only existing captions with this integration.
 4. Check `/api/health` and `/api/config`, then inspect a video, ask a question, and click a citation.
 

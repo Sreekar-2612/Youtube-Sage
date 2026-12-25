@@ -54,7 +54,7 @@ export default function Sidebar({
           </div>
         </div>
 
-        <details className="text-xs text-on-surface-variant">
+        <details open={session?.caption_error ? true : undefined} className="text-xs text-on-surface-variant">
           <summary className="cursor-pointer">Attach captions (optional)</summary>
           <input
             className="mt-2 block w-full"
@@ -121,10 +121,10 @@ export default function Sidebar({
             <div className="source-details">
               <div className="source-detail-kicker">YouTube · Published stream</div>
               <h3>{session.title || "Loaded YouTube source"}</h3>
-              <p>Transcript context indexed and ready for analysis.</p>
+              <p>{session.caption_error ? "Add captions to start searching this video." : "Transcript context indexed and ready for analysis."}</p>
               <div className="source-detail-stats">
                 <span>Transcript Embeddings <b>{session.num_chunks}</b></span>
-                <span>Vectors Verified <b>YES</b></span>
+                <span>Captions <b>{session.caption_error ? "Needed" : "Ready"}</b></span>
               </div>
               <div className="source-detail-line">
                 <span>Source ID: {session.video_id}</span>

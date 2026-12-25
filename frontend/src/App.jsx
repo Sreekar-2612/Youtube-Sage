@@ -201,7 +201,7 @@ export default function App() {
             setMessages([]);
 
             // Add to stack history (most recent on top) if not private
-            if (!isPrivate && result.video_id !== "temp-chat") {
+            if (!isPrivate && result.video_id !== "temp-chat" && !result.caption_error) {
                 const newHistoryItem = {
                     ...result,
                     date: new Date().toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' }),
@@ -226,14 +226,14 @@ export default function App() {
     }
 
     async function handleSend(question) {
-        if (!session || sending || loading || !question.trim()) return;
+        if (!session || session.caption_error || sending || loading || !question.trim()) return;
         const timestamp = () => new Date().toLocaleTimeString([], {
             hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
         });
         const turn = [...messages, { role: "user", content: question, timestamp: timestamp() }];
         const reply = { role: "assistant", content: "", timestamp: timestamp() };
         const start = performance.now();
-        const agent = useAgent && session.video_id !== "temp-chat";
+        const agent = useAgent && session.video_id !== "temp-chat" && modelName !== "caption-search";
         const payload = {
             session_id: session.session_id,
             question,
@@ -520,7 +520,7 @@ export default function App() {
                 messages={messages}
                 onSend={handleSend}
                 sending={sending || loading}
-                useAgent={useAgent}
+                useAgent={useAgent && modelName !== "caption-search"}
                 onSeek={handleSeek}
             />
         </div>
@@ -688,7 +688,7 @@ export default function App() {
                         </div>
                         <button 
                             onClick={togglePrivateChat}
-                            disabled={loading || sending || !modelName}
+                            disabled={loading || sending || !modelName || modelName === "caption-search"}
                             className={`material-symbols-outlined transition-colors cursor-pointer outline-none ${
                                 isPrivate 
                                     ? "text-[#eab308]" 
@@ -727,6 +727,7 @@ export default function App() {
                         {connection === "connecting" ? "Connecting to API…"
                             : connection === "unavailable" ? "API unavailable"
                             : connection === "unconfigured" ? "Inference setup required"
+                            : session?.caption_error ? "Captions required"
                             : session ? `${session.num_chunks} chunks indexed` : "Ready for a video"}
                     </span>
                 </div>

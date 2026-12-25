@@ -95,7 +95,7 @@ export default function ChatPanel({ session, messages, onSend, sending, useAgent
     setInput("");
   }
 
-  if (!session) {
+  if (!session || session.caption_error) {
     return (
       <section className="bg-white tech-border rounded shadow-sm flex flex-col items-center justify-center p-8 h-[calc(100vh-140px)] text-center relative overflow-hidden">
         {/* Grid Background Overlay */}
@@ -105,10 +105,17 @@ export default function ChatPanel({ session, messages, onSend, sending, useAgent
           <div className="w-12 h-12 border border-primary flex items-center justify-center mx-auto bg-white rounded-full">
             <span className="material-symbols-outlined text-primary text-xl">video_library</span>
           </div>
-          <h2 className="font-headline-md text-base font-bold uppercase tracking-widest text-primary">No video loaded</h2>
-          <p className="font-body-md text-xs text-on-surface-variant leading-relaxed uppercase tracking-wider">
-            Paste a YouTube URL in the left card and load its transcript to start chatting.
+          <h2 className="font-headline-md text-base font-bold tracking-wide text-primary">
+            {session?.caption_error ? "Add captions to this video" : "No video loaded"}
+          </h2>
+          <p className="font-body-md text-sm text-on-surface-variant leading-relaxed">
+            {session?.caption_error || "Paste a YouTube URL and click Inspect to start."}
           </p>
+          {session?.caption_error && (
+            <a className="inline-block text-sm text-primary underline"
+              href={`https://www.youtube.com/watch?v=${session.video_id}`}
+              target="_blank" rel="noreferrer">Open the video on YouTube</a>
+          )}
         </div>
       </section>
     );
