@@ -2,48 +2,43 @@
 
 **Chat with a YouTube video. Jump straight to the moment that answers your question.**
 
-[Open the app](https://youyap.vercel.app) · [FastAPI reference](https://youtube-sage-backend.onrender.com/docs) · [Report an issue](https://github.com/Sreekar-2612/Youtube-Sage/issues)
+[Open the app](https://youyap.vercel.app) · [API health](https://youyap.vercel.app/api/health) · [Report an issue](https://github.com/Sreekar-2612/Youtube-Sage/issues)
 
 YouTube Sage turns public video captions into a searchable workspace. Paste a link, inspect the video, and ask a question in your own words. Responses stream into the chat, and timestamp citations open the matching section of the embedded player.
 
 ## Try it
 
-1. Continue as a guest or sign in with Google if the deployment offers it.
+1. Continue as a guest on the live site.
 2. Paste a YouTube link or video ID, pick an available model, and click **Inspect**.
 3. Ask a question like “What are the three most useful ideas in this video?” or “Where does the speaker walk through the example?”
 4. Click a timestamp in the answer to jump to the cited moment. Turn on **Agent Mode** to ask for chapters, a study quiz, or a list of tools mentioned.
 
-If captions are unavailable from the server, open **Attach captions**, select a `.vtt`, `.srt`, or `.txt` file up to 500 KB, and inspect the same URL. Timestamped VTT and SRT files retain seekable citations. Plain text works as context without timestamps.
+If automatic caption lookup is unavailable, open **Attach captions** and paste the text from YouTube’s **Show transcript** panel, or select a `.vtt`, `.srt`, or `.txt` file up to 500 KB, and inspect the same URL. Timestamped VTT and SRT files retain seekable citations. Plain text works as context without timestamps.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    A["YouTube link or uploaded captions"] --> B["FastAPI caption loader"]
-    B --> C["Overlapping transcript chunks"]
-    C --> D["FAISS vector index"]
-    C --> E["BM25 keyword index"]
-    D --> F["Reciprocal rank fusion"]
-    E --> F
-    F --> G["LangChain + hosted model"]
+    A["YouTube link or uploaded captions"] --> B["Vercel caption loader"]
+    B --> C["Timestamped transcript chunks"]
+    C --> F["Caption relevance ranking"]
+    I["Question and recent turns"] --> F
+    F --> G["Vercel AI Gateway"]
     G --> H["Streaming answer and clickable citations"]
-    I["Question and chat history"] --> F
+    F --> J["Caption search when AI is unavailable"]
 ```
 
-YouTube Sage groups timestamped captions into overlapping 75-second windows. FAISS and BM25 rank the transcript independently, then reciprocal rank fusion combines their results. The model uses the best matching excerpts and the chat history to answer. The overview on load draws on samples across the video. Temporary chat starts a fresh conversation in the same app without indexing a video.
+The live site loads existing captions, groups them into short timestamped excerpts, and keeps the index and conversation in the current browser tab. The Vercel API ranks the excerpts for each question and streams a grounded answer. Caption search can return matching excerpts when the model is unavailable. Temporary chat uses the AI model without requiring a video.
 
 | Layer | Tools |
 | --- | --- |
 | Browser | React 18, Vite, Tailwind CSS, React Markdown, Google Fonts and Material Symbols |
-| API | Python 3.11, FastAPI, Pydantic, Uvicorn, python-dotenv |
-| Captions and video | youtube-transcript-api, a timestamped text fallback from youtube-transcript.ai, optional caption uploads, Noembed metadata, YouTube's privacy-enhanced embed |
-| Retrieval | LangChain, rolling timestamp windows, FAISS CPU, BM25, reciprocal rank fusion |
-| Embeddings | Lightweight token vectors by default on Render, optional Sentence Transformers with `all-MiniLM-L6-v2` |
-| Inference | Groq GPT-OSS 20B and 120B, optional Hugging Face Inference Providers through its OpenAI-compatible endpoint |
-| Delivery | Server-Sent Events for regular chat, JSON for tool calling, optional Google Identity Services |
-| Hosting | Vercel static frontend, Dockerized API on Render |
+| Production API | Node.js Vercel Functions, same-origin JSON and Server-Sent Events |
+| Inference | Gemini Flash Lite through Vercel AI Gateway and project OIDC |
+| Captions and player | YouTube captions and metadata, optional Supadata native caption lookup, pasted text and VTT/SRT/TXT, YouTube privacy-enhanced embed |
+| Self-hosted API | Python 3.11, FastAPI, Uvicorn, LangChain, FAISS, BM25, Groq or Hugging Face, optional MiniLM embeddings and Google profile sign-in |
 
-## Run locally
+## Run the self-hosted API locally
 
 Install **Python 3.11**, **Node.js 22 or 24**, and npm. Clone this repository, then use two terminals.
 
@@ -84,11 +79,14 @@ Keep provider keys in backend environment variables. Values prefixed with `VITE_
 
 ## Deploy
 
-1. **Render API.** Import `render.yaml` as a Blueprint for a new service, or configure an existing Docker service with root directory `backend`, Dockerfile path `./Dockerfile`, and health check `/api/health`. Set the inference key and the frontend origin in Render. Run one instance and one Uvicorn worker because sessions live in process memory.
-2. **Vercel frontend.** Import the same GitHub repository, select Vite, and set the root directory to `frontend`. The supplied `vercel.json` proxies `/api/*` to the production Render service. For a different service, update that destination or set `VITE_API_URL` and allow the frontend origin in `CORS_ORIGINS`.
-3. **Smoke check.** Confirm `/api/health` returns `{"status":"ok"}`, then inspect a captioned video, stream a question, and click a citation. Try a caption upload and an Agent Mode request if the chosen model supports tools.
+1. Import the GitHub repository into Vercel, select Vite, and set the root directory to `frontend`. The included routing configuration serves the app and API on one origin. Leave `VITE_API_URL` unset to use this API.
+2. Enable project OIDC for AI Gateway access. For deployments that use a Gateway API key, add `AI_GATEWAY_API_KEY` as a server environment variable. Set `ENABLE_AI_GATEWAY=false` to use caption search only.
+3. Optionally set `SUPADATA_API_KEY` on the server to enable a second native caption source. The app uses only existing captions with this integration.
+4. Check `/api/health` and `/api/config`, then inspect a video, ask a question, and click a citation.
 
-See the [Render Blueprint reference](https://render.com/docs/blueprint-spec) and [Vercel Git integration](https://vercel.com/docs/git) for hosting settings.
+The original FastAPI implementation can also be self-hosted. Import `render.yaml` for a Docker deployment or run the local commands above. Set the frontend’s `VITE_API_URL` to that API and allow your frontend origin in `CORS_ORIGINS`.
+
+See the [Vercel AI Gateway authentication guide](https://vercel.com/docs/ai-gateway/authentication-and-byok) and the [Supadata native caption API](https://docs.supadata.ai/get-transcript).
 
 ## Verify or troubleshoot
 
@@ -98,15 +96,14 @@ python tests/run_all_tests.py
 
 # In frontend/
 npm ci
+npm test
 npm run build
 npm audit
 ```
 
-- **No inference provider available:** Add a Groq or Hugging Face credential to the backend and restart or redeploy it.
-- **A video cannot be inspected:** Public and auto-generated captions vary by video and hosting network. Supply captions you have access to or try another video.
-- **Session expired:** Reload the video to rebuild the index. The backend stores up to 50 recent sessions in memory. Restarts, redeployments, and eviction clear server-side session state.
-- **First request is slow:** A free Render instance can sleep and take time to start. Retry once the health endpoint responds.
-- **Preview cannot reach the API:** Verify `VITE_API_URL` and include the preview site's origin in `CORS_ORIGINS`.
+- **AI is temporarily unavailable.** Caption search can still return matching excerpts. General chat requires a working model and available Gateway quota.
+- **Captions could not be fetched.** Open the video’s Show transcript panel and paste its text, or upload a caption file. YouTube can restrict caption requests from hosting networks.
+- **Session closed.** The live app keeps your session in the browser tab. Reloading rebuilds the workspace from a new inspection.
 
 ### API map
 
@@ -118,6 +115,6 @@ npm audit
 | POST | `/api/chat/stream` | Stream an answer as Server-Sent Events |
 | POST | `/api/chat` | Return a JSON answer with optional agent tool calls |
 | POST | `/api/session/clear` | Clear the active conversation while retaining its index |
-| POST | `/api/auth/google` | Verify a Google ID token for the optional profile |
+| POST | `/api/auth/google` | Optional Google profile sign-in on the self-hosted API |
 
-Guest access and Google profile sign-in use the same public API. Transcript excerpts and questions are sent to the selected inference provider. Temporary chat keeps the conversation out of the app's history view.
+The live app offers guest access. With AI selected, relevant caption excerpts, recent turns, and the question are sent to the inference provider. Temporary chat keeps the conversation out of the app's history view.

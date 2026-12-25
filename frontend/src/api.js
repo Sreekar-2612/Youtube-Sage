@@ -4,6 +4,14 @@ const BASE_URL = (import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http:/
 const DEFAULT_TIMEOUT = 120_000;
 const CHAT_TIMEOUT = 60_000;
 
+export function providerModels(config, provider) {
+    return {
+        gateway: config?.gateway_models,
+        groq: config?.groq_models,
+        huggingface: config?.hf_models,
+    }[provider] || {};
+}
+
 async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_TIMEOUT) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -51,11 +59,11 @@ export const api = {
             body : JSON.stringify({ video_url, provider, model_name, captions }),
         }).then(handle),
 
-    chat:(session_id,question,use_agent) =>
+    chat: (payload) =>
         fetchWithTimeout(`${BASE_URL}/api/chat`, {
             method : "POST",
             headers : {"Content-Type":"application/json"},
-            body: JSON.stringify({session_id,question,use_agent}),
+            body: JSON.stringify(payload),
         }, CHAT_TIMEOUT).then(handle),
 
     clearSession : (session_id) =>
@@ -72,7 +80,7 @@ export const api = {
             body: JSON.stringify({ id_token }),
         }).then(handle),
 
-    chatStream: async (session_id, question, onText) => {
+    chatStream: async (payload, onText) => {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), CHAT_TIMEOUT);
         let reader;
@@ -80,7 +88,7 @@ export const api = {
             const response = await fetch(BASE_URL + "/api/chat/stream", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ session_id, question }),
+                body: JSON.stringify(payload),
                 signal: controller.signal,
             });
             if (!response.ok) await handle(response);

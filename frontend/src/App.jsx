@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import Sidebar from "./components/Sidebar.jsx";
 import EngineConfig from "./components/EngineConfig.jsx";
 import ChatPanel from "./components/ChatPanel.jsx";
-import { api } from "./api.js";
+import { api, providerModels } from "./api.js";
 import "./App.css";
 
 export default function App() {
@@ -16,6 +16,7 @@ export default function App() {
     const [videoUrl, setVideoUrl] = useState("");
     const [seek, setSeek] = useState(null);
     const [captionFile, setCaptionFile] = useState(null);
+    const [pastedCaptions, setPastedCaptions] = useState("");
     const [session, setSession] = useState(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
@@ -172,7 +173,7 @@ export default function App() {
 
     useEffect(() => {
         if (!config) return;
-        const options = provider == "groq" ? config.groq_models : config.hf_models;
+        const options = providerModels(config, provider);
         const enabled = config.enabled_providers || ["groq", "huggingface"];
         const models = enabled.includes(provider) ? Object.values(options) : [];
         setModelName(current => models.includes(current) ? current : models[0] || "");
@@ -193,7 +194,7 @@ export default function App() {
         setQueryCount(0);
         try {
             if (captionFile?.size > 500_000) throw new Error("Caption files must be 500 KB or smaller.");
-            const captions = captionFile ? await captionFile.text() : undefined;
+            const captions = captionFile ? await captionFile.text() : pastedCaptions.trim() || undefined;
             const result = await api.loadVideo(trimmedVideoUrl, provider, modelName, captions);
             setSession(result);
             setSeek(null);
@@ -202,16 +203,11 @@ export default function App() {
             // Add to stack history (most recent on top) if not private
             if (!isPrivate && result.video_id !== "temp-chat") {
                 const newHistoryItem = {
-                    session_id: result.session_id,
-                    video_id: result.video_id,
-                    title: result.title,
-                    num_chunks: result.num_chunks,
-                    summary: result.summary,
-                    suggested_questions: result.suggested_questions,
+                    ...result,
                     date: new Date().toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' }),
                     time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
                 };
-                setHistory(prev => [newHistoryItem, ...prev]);
+                setHistory(prev => [newHistoryItem, ...prev].slice(0, 20));
             }
             setSessionMessages(prev => ({
                 ...prev,
@@ -238,14 +234,25 @@ export default function App() {
         const reply = { role: "assistant", content: "", timestamp: timestamp() };
         const start = performance.now();
         const agent = useAgent && session.video_id !== "temp-chat";
+        const payload = {
+            session_id: session.session_id,
+            question,
+            use_agent: agent,
+            ...(config?.browser_sessions && {
+                model_name: modelName,
+                video_id: session.video_id,
+                chunks: session.chunks,
+                history: messages.slice(-6).map(({ role, content }) => ({ role, content })),
+            }),
+        };
 
         setMessages(agent ? turn : [...turn, { ...reply, isStreaming: true }]);
         setSending(true);
         setError(null);
         try {
             const result = agent
-                ? await api.chat(session.session_id, question, true)
-                : { answer: await api.chatStream(session.session_id, question, (text) => {
+                ? await api.chat(payload)
+                : { answer: await api.chatStream(payload, (text) => {
                     setMessages([...turn, { ...reply, content: text, isStreaming: true }]);
                 }) };
             const elapsed = Math.round(performance.now() - start);
@@ -292,14 +299,8 @@ export default function App() {
 
     function handleSelectSession(histItem) {
         if (sending || loading || isPrivate) return;
-        setSession({
-            session_id: histItem.session_id,
-            video_id: histItem.video_id,
-            num_chunks: histItem.num_chunks,
-            title: histItem.title,
-            summary: histItem.summary,
-            suggested_questions: histItem.suggested_questions,
-        });
+        setSession(histItem);
+        setSeek(null);
         if (histItem.video_id === "temp-chat") {
             setVideoUrl("");
         } else {
@@ -388,6 +389,8 @@ export default function App() {
                         canLoad={connection === "ready" && Boolean(modelName) && !sending}
                         captionFile={captionFile}
                         setCaptionFile={setCaptionFile}
+                        pastedCaptions={pastedCaptions}
+                        setPastedCaptions={setPastedCaptions}
                         session={session}
                         onClearMemory={handleClearMemory}
                         seek={seek?.videoId === session?.video_id ? seek : null}

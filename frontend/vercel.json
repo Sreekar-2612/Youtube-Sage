@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://youtube-sage-backend.onrender.com/api/:path*"
+      "destination": "/api/sage?route=:path*"
     },
     {
       "source": "/(.*)",

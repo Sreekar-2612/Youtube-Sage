@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import MessageCard from "./MessageCard.jsx";
+import ReactMarkdown from "react-markdown";
 import TurnDivider from "./TurnDivider.jsx";
 
 export default function ChatPanel({ session, messages, onSend, sending, useAgent, onSeek }) {
@@ -166,11 +167,11 @@ export default function ChatPanel({ session, messages, onSend, sending, useAgent
                   </span>
                 </div>
                 <div className="font-body-md text-xs text-on-surface leading-relaxed whitespace-pre-line mb-3">
-                  {session.summary || `Indexed ${session.num_chunks || 0} transcript segments. Ready for question answering with live timestamp synchronization.`}
+                  <ReactMarkdown>{session.summary || `Indexed ${session.num_chunks || 0} transcript segments. Ready for question answering with live timestamp synchronization.`}</ReactMarkdown>
                 </div>
                 <div className="flex items-center gap-2 text-[10px] text-on-surface-variant opacity-75 font-label-technical">
                   <span className="material-symbols-outlined text-[13px] text-primary">verified</span>
-                  <span>Hybrid Semantic + Keyword Search Active</span>
+                  <span>{session.chunks ? "Caption search active" : "Hybrid search active"}</span>
                 </div>
               </div>
 

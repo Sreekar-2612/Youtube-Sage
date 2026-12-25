@@ -1,4 +1,5 @@
 import React from "react";
+import { providerModels } from "../api.js";
 
 export default function EngineConfig({
   config,
@@ -13,8 +14,9 @@ export default function EngineConfig({
   lastLatency = 0,
   lastThroughput = 0,
 }) {
-  const modelOptions =
-    provider === "groq" ? config?.groq_models : config?.hf_models;
+  const modelOptions = providerModels(config, provider);
+  const providers = config?.enabled_providers || ["groq", "huggingface"];
+  const providerLabels = { gateway: "Vercel AI Gateway", groq: "Groq LPU", huggingface: "Hugging Face" };
 
   return (
     <section className="bg-white tech-border p-6 rounded shadow-sm border-l-4 border-l-primary">
@@ -38,43 +40,32 @@ export default function EngineConfig({
       )}
 
       <div className="space-y-4">
-        {/* Provider Toggle Tabs */}
-        <div>
-          <label className="block font-label-technical text-label-technical mb-2 text-on-surface-variant uppercase text-xs">
-            Model Provider
-          </label>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              onClick={() => setProvider("groq")}
-              disabled={connection !== "ready" || (config?.enabled_providers && !config.enabled_providers.includes("groq"))}
-              className={`p-3 text-center rounded font-label-technical text-xs uppercase transition-all duration-700 ${
-                provider === "groq"
-                  ? "bg-primary text-on-primary font-bold border-2 border-primary-container shadow-[2px_2px_0px_0px_rgba(184,19,17,1)]"
-                  : "bg-surface-container text-on-surface-variant border border-outline hover:bg-surface-variant"
-              }`}
-            >
-              Groq LPU
-            </button>
-            <button
-              onClick={() => setProvider("huggingface")}
-              disabled={connection !== "ready" || (config?.enabled_providers && !config.enabled_providers.includes("huggingface"))}
-              className={`p-3 text-center rounded font-label-technical text-xs uppercase transition-all duration-700 ${
-                provider === "huggingface"
-                  ? "bg-primary text-on-primary font-bold border-2 border-primary-container shadow-[2px_2px_0px_0px_rgba(184,19,17,1)]"
-                  : "bg-surface-container text-on-surface-variant border border-outline hover:bg-surface-variant"
-              }`}
-            >
-              HuggingFace
-            </button>
+        {providers.length > 1 && (
+          <div className="flex gap-2" aria-label="Model provider">
+            {providers.map(id => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={id === provider}
+                onClick={() => setProvider(id)}
+                disabled={connection !== "ready"}
+                className={id === provider
+                  ? "rounded bg-primary px-3 py-2 text-white"
+                  : "rounded border border-outline px-3 py-2 text-on-surface"}
+              >
+                {providerLabels[id]}
+              </button>
+            ))}
           </div>
-        </div>
+        )}
 
         {/* Model Dropdown */}
         <div>
-          <label className="block font-label-technical text-label-technical mb-2 text-on-surface-variant uppercase text-xs">
+          <label htmlFor="inference-model" className="block font-label-technical text-label-technical mb-2 text-on-surface-variant uppercase text-xs">
             Model Selection
           </label>
           <select
+            id="inference-model"
             className="w-full bg-surface-container-low border border-outline px-4 py-3 font-label-technical text-xs text-primary focus:border-primary focus:ring-0 outline-none rounded"
             value={modelName}
             onChange={(e) => setModelName(e.target.value)}
@@ -99,7 +90,7 @@ export default function EngineConfig({
             type="button"
             aria-label="Agent mode"
             aria-pressed={useAgent}
-            disabled={connection !== "ready"}
+            disabled={connection !== "ready" || modelName === "caption-search"}
             className={`w-12 h-6 border-2 relative cursor-pointer bg-surface-container-lowest rounded-full transition-colors duration-300 ${
               useAgent ? "border-primary" : "border-secondary"
             }`}

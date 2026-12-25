@@ -8,6 +8,8 @@ export default function Sidebar({
   canLoad,
   captionFile,
   setCaptionFile,
+  pastedCaptions,
+  setPastedCaptions,
   session,
   onClearMemory,
   seek,
@@ -63,6 +65,16 @@ export default function Sidebar({
             onChange={(event) => setCaptionFile(event.target.files[0] || null)}
           />
           <p className="mt-1">{captionFile?.name || "VTT, SRT, or TXT up to 500 KB."}</p>
+          <label className="mt-2 block" htmlFor="pasted-captions">Or paste captions from YouTube’s Show transcript panel</label>
+          <textarea
+            id="pasted-captions"
+            className="mt-1 w-full rounded border-outline bg-surface-container-low text-xs"
+            rows={3}
+            maxLength={500_000}
+            disabled={loading || Boolean(captionFile)}
+            value={pastedCaptions}
+            onChange={(event) => setPastedCaptions(event.target.value)}
+          />
         </details>
 
         <button
