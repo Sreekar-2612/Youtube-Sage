@@ -118,7 +118,7 @@ async function chat(data, stream) {
     });
 }
 
-export default async function handler(request) {
+export async function handler(request) {
     const url = new URL(request.url);
     const route = url.searchParams.get("route") || url.pathname.replace(/^\/api\//, "");
     if (request.method === "GET") {
@@ -139,3 +139,5 @@ export default async function handler(request) {
     if (route === "chat" || route === "chat/stream") return chat(data, route.endsWith("/stream"));
     return json({ detail: "API endpoint not found." }, 404);
 }
+
+export default { fetch: handler };

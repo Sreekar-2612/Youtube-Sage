@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import handler from "../api/sage.js";
+import { handler } from "../api/sage.js";
 import { chunkCaptions, parseCaptions, videoId } from "./captions.js";
 
 const ID = "SC2eSujzrUY";
